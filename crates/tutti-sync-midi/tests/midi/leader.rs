@@ -87,13 +87,13 @@ fn messages() -> (Vec<(f64, Message)>, u32) {
     for number in 0..(WRAP.0 as u32 * 24) {
         send(time_of(f64::from(number) / 24.0), clock);
     }
-    send(WRAPS - 0.006, Message::RealTime(RealTime::Stop));
+    send(WRAPS - 0.012, Message::RealTime(RealTime::Stop));
     let pointer = U14::new(WRAP.1 as u16 * 4).unwrap();
     send(
-        WRAPS - 0.004,
+        WRAPS - 0.010,
         Message::Common(Common::SongPositionPointer(pointer)),
     );
-    send(WRAPS - 0.002, Message::RealTime(RealTime::Continue));
+    send(WRAPS - 0.008, Message::RealTime(RealTime::Continue));
     let mut last = 0;
     for number in WRAP.1 as u32 * 24.. {
         let time = WRAPS + f64::from(number - WRAP.1 as u32 * 24) / 24.0 * 60.0 / 110.0;

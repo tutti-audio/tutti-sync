@@ -638,3 +638,30 @@ fn the_error_stays_readable_between_comparisons() {
         assert!((0.0..0.0101).contains(&error), "{error}");
     }
 }
+
+/// The same loop wrap with a step between the Stop and the Start: the transport has not
+/// stopped yet when the Start is taken, so it moves to where the source is, as above, and does
+/// not play the start position late.
+#[test]
+fn a_start_one_step_after_a_stop_moves_to_where_the_source_is() {
+    let (mut rig, mut source) = rolling(120.0);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        beat: Some(Beat::new(8.0)),
+    };
+    rig.step(&[stop]);
+    source.started = rig.time();
+    source.shift = 4.0;
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        beat: Beat::new(4.0),
+    };
+    let reading = rig.reading(&source);
+    rig.step(&[start, reading]);
+    for _ in 0..4 {
+        rig.follow(&source);
+    }
+    assert!(rig.playing());
+    let behind = rig.behind(&source, Frame::new(rig.now));
+    assert!(behind.abs() < 1e-4, "{behind}");
+}

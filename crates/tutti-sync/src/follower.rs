@@ -177,7 +177,8 @@ struct Source {
 ///   moved.
 /// - **Start.** From stopped, the transport starts on the source's start position, so its
 ///   attack is heard, and catches up; if that would leave it past a quarter beat behind, it
-///   starts where the source then is. A Start while rolling moves it at once.
+///   starts where the source then is. A Start while rolling, or before a stop has taken
+///   effect, moves it to where the source is.
 /// - **Stopped.** A stop pauses on the source's position, a locate moves a stopped transport,
 ///   and the source's tempo is followed while it gives one.
 /// - **Loop.** While the source owns the position, the loop is off.
@@ -428,9 +429,12 @@ impl Follower {
                 let joins = !rolls && !pending && !self.source.lost;
                 if let Some(to) = self.start.take() {
                     if let Some(source) = source_beat {
-                        // The transport can start where the source did, if it is not then too
-                        // far behind.
-                        let to = if rolls || source.get() - to.get() > SLIP_BEATS {
+                        // A stopped transport can start where the source did, if it is not
+                        // then too far behind. One whose stop has not taken effect is still
+                        // moving: a loop wrap's Stop and Start may fall on two steps.
+                        let moving =
+                            rolls || matches!(transport.playback(), Playback::Playing { .. });
+                        let to = if moving || source.get() - to.get() > SLIP_BEATS {
                             source
                         } else {
                             to
