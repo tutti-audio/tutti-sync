@@ -117,6 +117,24 @@ fn a_time_reading_places_the_transport_by_the_apps_map() {
     );
 }
 
+/// A time code has no downbeat to keep: a transport starts where the source is when the
+/// first frame is heard, not where its Start was stated, 40 ms before.
+#[test]
+fn a_time_start_begins_where_the_source_then_is() {
+    let mut rig = Rig::of(CODE, song(), None);
+    let tape = Tape::play(&rig, 1.0, 1.0);
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Time(Seconds::new(1.0)),
+    };
+    let reading = tape.reading(&rig);
+    let target = rig.target();
+    rig.step(&[start, reading]);
+    rig.step(&[]);
+    rig.step(&[]);
+    assert!(tape.behind(&rig, &song(), target).abs() < 1e-4);
+}
+
 /// Across the tempo change at beat 4 nothing is commanded and nothing slips.
 #[test]
 fn a_time_source_follows_the_apps_tempo_changes() {

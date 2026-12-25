@@ -198,7 +198,8 @@ struct Source {
 /// - **Start.** From stopped, the transport starts on the source's start position, so its
 ///   attack is heard, and catches up; if that would leave it past a quarter beat behind, it
 ///   starts where the source then is. A Start while rolling, or before a stop has taken
-///   effect, moves it to where the source is.
+///   effect, moves it to where the source is, and so does one of a source that states a time,
+///   which has no downbeat to keep.
 /// - **Stopped.** A stop pauses on the source's position, a locate moves a stopped transport,
 ///   and the source's tempo is followed while it gives one.
 /// - **Loop.** While the source owns the position, the loop is off.
@@ -527,7 +528,10 @@ impl Follower {
                         let moving =
                             rolls || matches!(transport.playback(), Playback::Playing { .. });
                         let from = beat_of(map, to);
-                        let to = if moving || source.get() - from.get() > SLIP_BEATS {
+                        let to = if moving
+                            || self.source.timed
+                            || source.get() - from.get() > SLIP_BEATS
+                        {
                             source
                         } else {
                             from
