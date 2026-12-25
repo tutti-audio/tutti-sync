@@ -6,6 +6,27 @@ Control).
 The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
 message. It is `no_std` and has no `unsafe` code.
 
+## Example
+
+MIDI Clock sends 24 Timing Clocks to a quarter note. [`Ticks`] turns their arrivals, jitter
+and all, into a count, a filtered period and a position between two clocks.
+
+```rust
+use tutti_sync::{TickSettings, TickState, Ticks};
+use tutti_sync::tutti_ump::Instant;
+
+// 125 bpm, a clock every 20 ms, every other one a millisecond late.
+let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+for n in 0..96 {
+    clock.tick(Instant::from_micros(n * 20_000 + 1_000 * (n % 2)));
+}
+assert_eq!(clock.state(), TickState::Locked);
+let bpm = 60.0 / (24.0 * clock.period().unwrap().get());
+assert!((bpm - 125.0).abs() < 0.1);
+```
+
+[`Ticks`]: https://docs.rs/tutti-sync/latest/tutti_sync/struct.Ticks.html
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

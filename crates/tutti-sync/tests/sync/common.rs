@@ -1,5 +1,6 @@
 use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{PositiveHz, Seconds};
+use tutti_sync::{TickSettings, TickState, Ticks};
 
 pub(crate) fn hz(hz: f64) -> PositiveHz {
     PositiveHz::new(hz).unwrap()
@@ -35,4 +36,22 @@ impl Random {
         let unit = (self.0 >> 11) as f64 / (1u64 << 53) as f64;
         (unit - 0.5) * 12.0_f64.sqrt() * deviation
     }
+}
+
+/// The period of a Timing Clock at 120 bpm: 1/48 s.
+pub(crate) const PERIOD: f64 = 1.0 / 48.0;
+
+/// Gives `clock` the ticks `numbers` of a train of period `PERIOD` from the origin.
+pub(crate) fn feed(clock: &mut Ticks, numbers: core::ops::Range<u32>) {
+    for n in numbers {
+        clock.tick(at(f64::from(n) * PERIOD));
+    }
+}
+
+/// A MIDI clock follower locked on `ticks` clean ticks at 120 bpm.
+pub(crate) fn locked(ticks: u32) -> Ticks {
+    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    feed(&mut clock, 0..ticks);
+    assert_eq!(clock.state(), TickState::Locked);
+    clock
 }

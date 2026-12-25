@@ -27,7 +27,7 @@ const MAX_OMEGA: f64 = 0.5;
 /// 0.5, which narrows a bandwidth above `1 / (4πT)`.
 ///
 /// The loop takes every tick it is given. A tick far from its prediction (about half a period
-/// or more) is not jitter, and the caller keeps it out.
+/// or more) is not jitter, and the caller keeps it out, as [`Ticks`](crate::Ticks) does.
 ///
 /// # Examples
 ///
@@ -117,8 +117,21 @@ impl DelayLockedLoop {
     }
 
     /// The residual a tick at `at` would have.
-    fn residual(&self, at: Instant) -> Seconds {
+    pub(crate) fn residual(&self, at: Instant) -> Seconds {
         Seconds::new(self.since_epoch(at) - self.t1)
+    }
+
+    /// Passes over one tick's place without an update: the prediction moves one period on.
+    pub(crate) fn coast(&mut self) {
+        self.t0 = self.t1;
+        self.t1 += self.e2;
+    }
+
+    /// Moves the prediction `periods` periods later: ticks that never arrived.
+    pub(crate) fn skip(&mut self, periods: u32) {
+        let span = f64::from(periods) * self.e2;
+        self.t0 += span;
+        self.t1 += span;
     }
 
     fn since_epoch(&self, at: Instant) -> f64 {

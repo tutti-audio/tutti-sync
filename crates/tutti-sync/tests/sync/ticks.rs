@@ -1,0 +1,228 @@
+use crate::common::{PERIOD, Random, at, clock_period, feed, locked};
+use core::time::Duration;
+use tutti_sync::tutti_ump::Instant;
+use tutti_sync::{TickCounts, TickSettings, TickState, Ticks};
+
+/// The period in seconds.
+fn period(clock: &Ticks) -> f64 {
+    clock.period().unwrap().get()
+}
+
+/// Asserts that the clock reads tick `n` of the clean train on its arrival.
+fn assert_on(clock: &Ticks, n: u32) {
+    let position = clock.position(at(f64::from(n) * PERIOD)).unwrap();
+    assert!((position - f64::from(n)).abs() < 1e-3, "{position} for {n}");
+}
+
+/// Two ticks seed, and each of the next 24 is within a quarter period: the 26th locks, 25
+/// periods after the first.
+#[test]
+fn a_clean_train_locks_after_a_quarter_note_of_clocks() {
+    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    assert_eq!(clock.tick(at(0.0)), TickState::Seeding);
+    assert_eq!(clock.position(at(0.0)), None);
+    assert_eq!(clock.deadline(), None);
+    for n in 1..25 {
+        assert_eq!(clock.tick(at(f64::from(n) * PERIOD)), TickState::Acquiring);
+    }
+    assert_eq!(clock.tick(at(25.0 * PERIOD)), TickState::Locked);
+    assert_eq!(clock.index(), Some(25));
+    assert!((period(&clock) - PERIOD).abs() < 1e-6);
+    let between = clock.position(at(25.5 * PERIOD)).unwrap();
+    assert!((between - 25.5).abs() < 1e-3, "{between}");
+    assert_eq!(clock.counts(), TickCounts::default());
+}
+
+#[test]
+fn a_removed_clock_is_counted_when_the_next_but_one_shows_the_same_shift() {
+    let mut clock = locked(48);
+    // Clock 48 never arrives.
+    assert_eq!(clock.tick(at(49.0 * PERIOD)), TickState::Locked);
+    assert_eq!(clock.counts().outliers, 1);
+    assert_eq!(clock.counts().missed, 0);
+    assert_eq!(clock.index(), Some(48));
+    assert_eq!(clock.tick(at(50.0 * PERIOD)), TickState::Locked);
+    assert_eq!(clock.counts().missed, 1);
+    assert_eq!(clock.index(), Some(50));
+    assert_on(&clock, 50);
+}
+
+#[test]
+fn two_clocks_removed_together_are_both_counted() {
+    let mut clock = locked(48);
+    feed(&mut clock, 50..52);
+    assert_eq!(clock.counts().missed, 2);
+    assert_eq!(clock.index(), Some(51));
+    assert_on(&clock, 51);
+}
+
+#[test]
+fn a_clock_a_period_late_is_not_taken_for_a_missed_one() {
+    let mut clock = locked(48);
+    // Clock 48 comes with clock 49.
+    clock.tick(at(49.0 * PERIOD));
+    clock.tick(at(49.0 * PERIOD + 1e-6));
+    assert_eq!(
+        clock.counts(),
+        TickCounts {
+            outliers: 1,
+            ..TickCounts::default()
+        }
+    );
+    assert_eq!(clock.index(), Some(49));
+    assert_on(&clock, 49);
+}
+
+/// Four clocks delivered together after a stall: none is missed, and their spacing is not
+/// taken for a period.
+#[test]
+fn a_burst_after_a_stall_keeps_the_count_and_the_period() {
+    let mut clock = locked(48);
+    for late in 0..4 {
+        clock.tick(at(51.0 * PERIOD + f64::from(late) * 1e-6));
+    }
+    assert_eq!(clock.counts().reseeds, 0);
+    assert_eq!(clock.counts().missed, 0);
+    assert_eq!(clock.index(), Some(51));
+    assert!((period(&clock) - PERIOD).abs() < 1e-6);
+    feed(&mut clock, 52..54);
+    assert_on(&clock, 53);
+}
+
+/// From 120 to 60 bpm the ticks are 1, 2 and 3 periods behind: no shift repeats, and the
+/// third starts the loop again from the last two.
+#[test]
+fn a_tempo_halved_starts_the_loop_again() {
+    let mut clock = locked(48);
+    let from = 47.0 * PERIOD;
+    let mut slow = |n: u32| clock.tick(at(from + f64::from(n) * 2.0 * PERIOD));
+    assert_eq!(slow(1), TickState::Locked);
+    assert_eq!(slow(2), TickState::Locked);
+    assert_eq!(slow(3), TickState::Acquiring);
+    assert_eq!(clock.counts().reseeds, 1);
+    assert_eq!(clock.counts().missed, 0);
+    assert_eq!(clock.index(), Some(50));
+    assert!((period(&clock) - 2.0 * PERIOD).abs() < 1e-6);
+    let position = clock.position(at(from + 6.0 * PERIOD)).unwrap();
+    assert!((position - 50.0).abs() < 1e-3, "{position}");
+}
+
+/// Ticks `period` apart after the 48 clean ones, until `clock` leaves `Locked` or `ticks`
+/// have passed. Returns the tick it left on, counted from 1.
+fn leaves_lock(clock: &mut Ticks, period: f64, ticks: u32) -> Option<u32> {
+    (1..=ticks)
+        .find(|n| clock.tick(at(47.0 * PERIOD + f64::from(*n) * period)) != TickState::Locked)
+}
+
+#[test]
+fn a_change_of_tempo_widens_the_loop_until_it_locks_again() {
+    let mut clock = locked(48);
+    let faster = clock_period(130.0);
+    // Each residual is about `n * (PERIOD - faster)`: 1.6 ms a tick, past 1 ms from the first.
+    assert_eq!(leaves_lock(&mut clock, faster, 24), Some(4));
+    assert_eq!(clock.state(), TickState::Relocking);
+    for n in 5..60 {
+        clock.tick(at(47.0 * PERIOD + f64::from(n) * faster));
+    }
+    assert_eq!(clock.state(), TickState::Locked);
+    assert!((period(&clock) - faster).abs() < 1e-5);
+    assert_eq!(clock.index(), Some(47 + 59));
+}
+
+/// Clean ticks whose tempo rises by `rate` bpm a second from 120: whether the loop ever
+/// leaves `Locked` in ten seconds.
+fn widens_on_a_ramp(rate: f64) -> bool {
+    let mut clock = locked(48);
+    let mut time = 47.0 * PERIOD;
+    (0..600).any(|_| {
+        let bpm = 120.0 + rate * (time - 47.0 * PERIOD);
+        time += clock_period(bpm);
+        clock.tick(at(time)) != TickState::Locked
+    })
+}
+
+/// A ramp is followed `dT / c` behind: 0.84 ms at 1 bpm a second, under twice the 0.5 ms
+/// floor, and 3.4 ms at 4 bpm a second, over it.
+#[test]
+fn a_gentle_ramp_stays_narrow_and_a_steep_one_widens() {
+    assert!(!widens_on_a_ramp(1.0));
+    assert!(widens_on_a_ramp(4.0));
+}
+
+/// Arrivals jittered by 1 ms. Four residuals in a row past twice their deviation, of one
+/// sign, come from noise alone about once in a few million clocks, so 100 000 clocks, 35
+/// minutes at 120 bpm, widen the loop once at most, and it locks again within a second. None
+/// is taken for missed or stray.
+#[test]
+fn jitter_alone_hardly_ever_widens_the_loop() {
+    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    let mut random = Random::new();
+    let mut widened = 0;
+    let mut wide_for = 0;
+    for n in 0..100_000 {
+        let state = clock.tick(at(1.0 + f64::from(n) * PERIOD + random.jitter(1e-3)));
+        if n > 100 {
+            if state == TickState::Locked {
+                wide_for = 0;
+            } else {
+                assert_eq!(state, TickState::Relocking, "clock {n}");
+                widened += u32::from(wide_for == 0);
+                wide_for += 1;
+                assert!(wide_for <= 48, "clock {n}");
+            }
+        }
+    }
+    assert!(widened <= 1, "{widened}");
+    assert_eq!(clock.counts(), TickCounts::default());
+}
+
+/// Four periods of silence, or 100 ms: 100 ms at 120 bpm, four 1/12 s periods at 30 bpm.
+#[test]
+fn silence_loses_the_source_on_the_deadline() {
+    for (bpm, silence) in [(120.0, 100_000), (30.0, 333_333)] {
+        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let tick = clock_period(bpm);
+        for n in 0..48 {
+            clock.tick(at(f64::from(n) * tick));
+        }
+        let deadline = clock.deadline().unwrap();
+        let silent = deadline.duration_since(at(47.0 * tick)).as_micros();
+        assert!(silent.abs_diff(silence) <= 2, "{silent} us at {bpm}");
+
+        let before = Instant::from_micros(deadline.as_micros() - 1);
+        assert!(!clock.clone().expire(before));
+        assert_eq!(clock.clone().tick(before), TickState::Locked);
+        assert_eq!(clock.clone().tick(deadline), TickState::Seeding);
+        assert!(clock.expire(deadline));
+        assert_eq!(clock.state(), TickState::Seeding);
+        assert_eq!(clock.deadline(), None);
+        assert!(!clock.expire(deadline + Duration::from_secs(1)));
+    }
+}
+
+#[test]
+fn a_source_that_returns_is_counted_on() {
+    let mut clock = locked(48);
+    assert!(clock.expire(at(10.0)));
+    assert_eq!(clock.tick(at(10.0)), TickState::Seeding);
+    assert_eq!(clock.tick(at(10.0 + PERIOD)), TickState::Acquiring);
+    assert_eq!(clock.index(), Some(49));
+}
+
+/// Two arrivals together, or longer apart than 200 ms, are no period.
+#[test]
+fn only_a_possible_period_seeds_the_loop() {
+    for apart in [0.0, 0.001, 0.21, 600.0] {
+        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        clock.tick(at(1.0));
+        assert_eq!(clock.tick(at(1.0 + apart)), TickState::Seeding, "{apart}");
+        // The later of the two is the first of the next pair.
+        assert_eq!(clock.tick(at(1.0 + apart + PERIOD)), TickState::Acquiring);
+        assert!((period(&clock) - PERIOD).abs() < 1e-6, "{apart}");
+    }
+    for apart in [0.002, 0.2] {
+        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        clock.tick(at(1.0));
+        assert_eq!(clock.tick(at(1.0 + apart)), TickState::Acquiring, "{apart}");
+    }
+}

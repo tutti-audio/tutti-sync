@@ -3,3 +3,4 @@
 mod common;
 mod dll;
 mod no_alloc;
+mod ticks;
