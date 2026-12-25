@@ -1,10 +1,11 @@
 use crate::common::at;
-use crate::rig::{AHEAD, CORRECTION, Rig, Source, bpm};
+use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{At, Command, LoopRegion, Playback, StopMode};
-use tutti_sync::tutti_units::{Beat, Frame, Seconds};
+use tutti_sync::tutti_units::{Beat, Frame, Samples, Seconds};
 use tutti_sync::{
-    Ask, FollowSettings, Following, Freewheel, Intent, Position, Reading, SourceEvent,
+    Ask, Commands, FollowSettings, Following, Freewheel, Heard, Intent, Position, Reading,
+    SourceEvent,
 };
 
 const CLOCK: FollowSettings = FollowSettings::MIDI_CLOCK;
@@ -95,6 +96,7 @@ fn a_start_while_rolling_moves_at_once_and_counts_no_slip() {
     let jumps = rig
         .machine
         .transport()
+        .at(Frame::new(rig.now))
         .position_at(Frame::new(rig.now))
         .jumps;
     let target = rig.target();
@@ -107,6 +109,7 @@ fn a_start_while_rolling_moves_at_once_and_counts_no_slip() {
     let after = rig
         .machine
         .transport()
+        .at(Frame::new(rig.now))
         .position_at(Frame::new(rig.now))
         .jumps;
     assert_eq!(after.get(), jumps.get() + 1);
@@ -146,6 +149,7 @@ fn past_a_quarter_beat_for_half_a_second_it_moves_once() {
     let jumps = rig
         .machine
         .transport()
+        .at(Frame::new(rig.now))
         .position_at(Frame::new(rig.now))
         .jumps;
     source.shift += 0.5;
@@ -163,6 +167,7 @@ fn past_a_quarter_beat_for_half_a_second_it_moves_once() {
     let after = rig
         .machine
         .transport()
+        .at(Frame::new(rig.now))
         .position_at(Frame::new(rig.now))
         .jumps;
     assert_eq!(after.get(), jumps.get() + 1);
@@ -593,11 +598,9 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
     let commands = rig.follower.clone().unfollow();
     rig.give(&commands);
     rig.render();
-    assert_eq!(
-        rig.machine.transport().tempo_map().constant_tempo(),
-        Some(bpm(77.0))
-    );
-    assert_eq!(rig.machine.transport().loop_region(), Some(edited));
+    let after = rig.machine.transport().at(Frame::new(rig.now));
+    assert_eq!(after.tempo_map().constant_tempo(), Some(bpm(77.0)));
+    assert_eq!(after.loop_region(), Some(edited));
 }
 
 /// Unfollowing while a start is pending: the restored map must not be undone by the tempo
@@ -674,4 +677,98 @@ fn a_start_one_step_after_a_stop_moves_to_where_the_source_is() {
     assert!(rig.playing());
     let behind = rig.behind(&source, Frame::new(rig.now));
     assert!(behind.abs() < 1e-4, "{behind}");
+}
+
+/// Steps once with a reading of `source`, without advancing the machine over the block.
+fn step_without_advance(rig: &mut Rig, source: &Source) -> Commands {
+    let reading = rig.reading(source);
+    rig.follower.source(reading);
+    let now = Frame::new(rig.now);
+    let heard = Heard {
+        frame: now,
+        at: at(rig.time() + OUTPUT),
+    };
+    let commands = rig.follower.step(
+        rig.machine.transport(),
+        heard,
+        now,
+        Samples::new(BLOCK as usize),
+    );
+    rig.give(&commands);
+    rig.now += BLOCK;
+    commands
+}
+
+#[test]
+fn queued_changes_count_before_the_machine_is_advanced_to_them() {
+    let mut rig = Rig::looped(CLOCK, Some(region()));
+    let mut source = Source::new(0.0, 100.0);
+    source.started = rig.time();
+    rig.follower.source(SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Song(Beat::ZERO),
+    });
+    let first = step_without_advance(&mut rig, &source);
+    assert_eq!(first.len(), 3, "{first:?}");
+    // The loop, the tempo and the play are queued and nothing advances to them: none is given
+    // again.
+    for block in 0..20 {
+        let commands = step_without_advance(&mut rig, &source);
+        assert!(commands.is_empty(), "block {block}: {commands:?}");
+    }
+    let now = Frame::new(rig.now);
+    assert!(rig.playing());
+    assert!(matches!(
+        rig.machine.transport().playback(),
+        Playback::Stopped { .. }
+    ));
+    // And the user's stop finds it rolling.
+    let reply = rig
+        .follower
+        .intent(Intent::Stop, rig.machine.transport(), now);
+    assert_eq!(
+        reply.commands.as_slice(),
+        [Command::Stop {
+            at: At::NextBlock,
+            mode: StopMode::Pause
+        }]
+    );
+}
+
+#[test]
+fn the_apps_queued_tempo_and_loop_are_what_is_given_back() {
+    let mut rig = Rig::new(CLOCK);
+    let target = rig.target();
+    let at = At::Frame(target);
+    let map = TempoMap::constant(bpm(90.0));
+    rig.give(&[
+        Command::Tempo {
+            map: map.clone(),
+            at,
+        },
+        Command::Loop {
+            region: Some(region()),
+            at,
+        },
+    ]);
+    rig.follower.step(
+        rig.machine.transport(),
+        Heard {
+            frame: Frame::ZERO,
+            at: rig.instant(),
+        },
+        Frame::ZERO,
+        Samples::new(BLOCK as usize),
+    );
+    let commands = rig.follower.clone().unfollow();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [
+                Command::Tempo { map: back, .. },
+                Command::Loop { region: looped, .. },
+            ] if *back == map && *looped == Some(region())
+        ),
+        "{commands:?}"
+    );
 }

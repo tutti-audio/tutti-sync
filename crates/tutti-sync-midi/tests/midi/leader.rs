@@ -184,7 +184,7 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
         // The frame being rendered, against the leader when it is heard.
         let since_start = time + OUTPUT - ORIGIN - START;
         if let Some(bound) = bound(since_start) {
-            let position = machine.transport().position_at(now);
+            let position = machine.transport().at(now).position_at(now);
             let error = (beat(since_start) - position.beat.get()) * 60.0 / 110.0;
             assert!(
                 error.abs() < bound,

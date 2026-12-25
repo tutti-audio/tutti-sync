@@ -100,7 +100,7 @@ impl Following {
             .follower
             .step(self.machine.transport(), heard, next_block, latency);
         for command in commands {
-            if self.machine.command(command, next_block).is_err() {
+            if self.machine.command(command, next_block + latency).is_err() {
                 // The transport refused it, its queue being full: report it.
             }
         }

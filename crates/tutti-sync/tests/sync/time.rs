@@ -79,7 +79,7 @@ fn song() -> TempoMap {
 }
 
 fn published(rig: &Rig) -> &TempoMap {
-    rig.machine.transport().tempo_map()
+    rig.machine.transport().at(Frame::new(rig.now)).tempo_map()
 }
 
 fn tempos(map: &TempoMap) -> Vec<f64> {

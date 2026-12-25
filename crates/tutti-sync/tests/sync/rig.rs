@@ -122,7 +122,7 @@ impl Rig {
     pub(crate) fn give(&mut self, commands: &[Command]) {
         for command in commands {
             self.machine
-                .command(command.clone(), Frame::new(self.now))
+                .command(command.clone(), Frame::new(self.now + BLOCK))
                 .unwrap();
         }
     }
@@ -174,13 +174,19 @@ impl Rig {
     pub(crate) fn playing(&self) -> bool {
         self.machine
             .transport()
+            .at(Frame::new(self.now))
             .position_at(Frame::new(self.now))
             .state
             == PlayState::Playing
     }
 
     pub(crate) fn beat_at(&self, frame: Frame) -> f64 {
-        self.machine.transport().position_at(frame).beat.get()
+        self.machine
+            .transport()
+            .at(frame)
+            .position_at(frame)
+            .beat
+            .get()
     }
 
     /// How far `source` is ahead of the transport at the frame `frame`, in seconds.

@@ -166,7 +166,7 @@ fn follow(leader: Leader) -> Measured {
         }
         // The frame being rendered, against the leader when it is heard.
         if (5.0..PLAYS).contains(&since) {
-            let song = machine.transport().position_at(now).beat.get() / 2.0;
+            let song = machine.transport().at(now).position_at(now).beat.get() / 2.0;
             let behind = (leader.time(since) - song) / leader.speed;
             measured.error = measured.error.max(behind.abs());
             measured.mean += behind;

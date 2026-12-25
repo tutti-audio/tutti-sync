@@ -109,6 +109,7 @@ fn instant(frame: u64) -> Instant {
 fn song(machine: &Machine, frame: u64) -> f64 {
     machine
         .transport()
+        .at(Frame::new(frame))
         .position_at(Frame::new(frame))
         .beat
         .get()
@@ -246,7 +247,7 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
         let followed = since >= (4.0 * frame * RATE as f64) as u64 + 4 * BLOCK + OUTPUT;
         if source.since > 0 && followed {
             let playing = matches!(
-                follower_side.transport().playback(),
+                follower_side.transport().at(Frame::new(now)).playback(),
                 Playback::Playing { .. }
             );
             assert_eq!(

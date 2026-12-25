@@ -187,8 +187,10 @@ struct Source {
 /// [`step`](Self::step) once a block. Commands are placed on the frame the next block starts,
 /// plus the graph's output latency and one largest block, which every node can meet. A command
 /// cannot be taken back, so while one has not taken effect the step gives no correction, and
-/// after it the step compares the snapshot with what it wants and gives the difference: a
-/// refused command is given again.
+/// after it the step compares what is in force where its next commands go with what it wants
+/// and gives the difference: a refused command is given again. It reads the snapshot on that
+/// frame ([`Transport::at`]), so the changes queued in it count whether or not the machine has
+/// been [advanced](tutti_timeline::Machine::advance) to them.
 ///
 /// - **Position.** The transport's beat on a frame is to equal the source's beat at the instant
 ///   that frame is heard. The difference is closed by the tempo: the source's, raised by up to
@@ -433,10 +435,18 @@ impl Follower {
         next_block: Frame,
         latency: Samples,
     ) -> Commands {
-        let kept = self.take_kept(transport);
-        let map = &kept.tempo;
         self.next_block = next_block;
         let target = next_block + latency + transport.max_block();
+        // A change queued in the snapshot is in force from its own frame, advanced to or not:
+        // `moving_now` is what is in force as this block starts, `transport` what will be where
+        // this step's commands go.
+        let moving_now = matches!(
+            transport.at(next_block).playback(),
+            Playback::Playing { .. }
+        );
+        let transport = transport.at(target);
+        let kept = self.take_kept(transport);
+        let map = &kept.tempo;
         let rate = transport.rate().get();
         // The instant the frame `target` is heard, less the instant `since`, in seconds.
         let until_heard = |since: Instant| {
@@ -525,8 +535,7 @@ impl Follower {
                         // A stopped transport can start where the source did, if it is not
                         // then too far behind. One whose stop has not taken effect is still
                         // moving: a loop wrap's Stop and Start may fall on two steps.
-                        let moving =
-                            rolls || matches!(transport.playback(), Playback::Playing { .. });
+                        let moving = rolls || moving_now;
                         let from = beat_of(map, to);
                         let to = if moving
                             || self.source.timed
@@ -662,6 +671,7 @@ impl Follower {
     /// Takes what the user asks while following. `next_block` is the first frame not yet
     /// rendered.
     pub fn intent(&mut self, intent: Intent, transport: &Transport, next_block: Frame) -> Reply {
+        let transport = transport.at(next_block);
         let mut kept = self.take_kept(transport);
         let mut reply = Reply::default();
         match intent {
