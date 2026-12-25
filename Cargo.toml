@@ -14,9 +14,9 @@ repository = "https://github.com/tutti-audio/tutti-sync"
 # crates.io. The crates of one repository share one revision.
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "a27ef17c6400418fc75780d3cdbb0e857833e7fe", version = "0.1.0", default-features = false }
 tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "a84ad5de96d760e70e3e4e28fb35a820daad839f", version = "0.1.0", default-features = false }
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911", version = "0.1.0", default-features = false }
-tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911", version = "0.1.0", default-features = false }
-tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd9357ec6dc514013afce02189f7221216a68f29", version = "0.1.0", default-features = false }
+tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd9357ec6dc514013afce02189f7221216a68f29", version = "0.1.0", default-features = false }
+tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd9357ec6dc514013afce02189f7221216a68f29", version = "0.1.0", default-features = false }
 tutti-sync = { path = "crates/tutti-sync", version = "0.1.0", default-features = false }
 # The fixed-capacity list of a step's commands.
 arrayvec = { version = "0.7.6", default-features = false }

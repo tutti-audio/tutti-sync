@@ -109,7 +109,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tutti-midi-derive"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911#f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd9357ec6dc514013afce02189f7221216a68f29#bd9357ec6dc514013afce02189f7221216a68f29"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -119,12 +119,12 @@ dependencies = [
 [[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911#f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd9357ec6dc514013afce02189f7221216a68f29#bd9357ec6dc514013afce02189f7221216a68f29"
 
 [[package]]
 name = "tutti-midi1"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911#f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd9357ec6dc514013afce02189f7221216a68f29#bd9357ec6dc514013afce02189f7221216a68f29"
 dependencies = [
  "bytemuck",
  "libm",
@@ -191,7 +191,7 @@ dependencies = [
 [[package]]
 name = "tutti-ump"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911#f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd9357ec6dc514013afce02189f7221216a68f29#bd9357ec6dc514013afce02189f7221216a68f29"
 dependencies = [
  "bytemuck",
  "libm",
@@ -227,7 +227,7 @@ dependencies = [
 [[package]]
 name = "tutti-universal-sysex"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911#f3aa1ebd909aaf8bb78cc4bd3afa1d963e09b911"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd9357ec6dc514013afce02189f7221216a68f29#bd9357ec6dc514013afce02189f7221216a68f29"
 dependencies = [
  "bytemuck",
  "thiserror",
