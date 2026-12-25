@@ -105,6 +105,14 @@ impl DelayLockedLoop {
         Seconds::new(self.since_epoch(at) - self.t1)
     }
 
+    /// Takes the phase from a tick at `at`: its filtered time is its arrival. The period and
+    /// the bandwidth stay.
+    pub(crate) fn anchor(&mut self, at: Instant) {
+        self.epoch = at;
+        self.t0 = 0.0;
+        self.t1 = self.e2;
+    }
+
     /// Passes over one tick's place without an update: the prediction moves one period on.
     pub(crate) fn coast(&mut self) {
         self.t0 = self.t1;

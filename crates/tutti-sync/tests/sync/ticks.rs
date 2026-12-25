@@ -251,13 +251,81 @@ fn silence_loses_the_source_on_the_deadline() {
     }
 }
 
+/// Clocks 48 to 479 never arrive. The second one back is a period after the first, and the ten
+/// seconds are counted at the old period.
 #[test]
 fn a_source_that_returns_is_counted_on() {
     let mut clock = locked(48);
-    assert!(clock.expire(at(10.0)));
-    assert_eq!(clock.tick(at(10.0)), TickState::Seeding);
-    assert_eq!(clock.tick(at(10.0 + PERIOD)), TickState::Acquiring);
-    assert_eq!(clock.index(), Some(49));
+    assert!(clock.expire(at(5.0)));
+    assert_eq!(clock.tick(at(480.0 * PERIOD)), TickState::Seeding);
+    assert_eq!(clock.position(at(480.0 * PERIOD)), None);
+    assert_eq!(clock.tick(at(481.0 * PERIOD)), TickState::Acquiring);
+    assert_eq!(clock.index(), Some(481));
+    assert_on(&clock, 481);
+    assert_eq!(clock.counts().missed, 432);
+    feed(&mut clock, 482..520);
+    assert_eq!(clock.state(), TickState::Locked);
+    assert_on(&clock, 519);
+}
+
+/// A stall of 300 ms, then the fifteen clocks of it delivered together: they are counted once.
+#[test]
+fn clocks_delivered_together_after_a_silence_are_counted_once() {
+    let mut clock = locked(48);
+    let delivery = 62.0 * PERIOD;
+    for late in 0..15 {
+        clock.tick(at(delivery + f64::from(late) * 1e-6));
+    }
+    assert_eq!(clock.index(), Some(62));
+    feed(&mut clock, 63..66);
+    assert_eq!(clock.index(), Some(65));
+    assert_on(&clock, 65);
+    assert_eq!(clock.counts().missed, 0);
+}
+
+#[test]
+fn a_silence_too_long_to_count_saturates() {
+    let mut clock = locked(48);
+    clock.tick(Instant::from_micros(u64::MAX - 1_000_000));
+    clock.tick(Instant::from_micros(u64::MAX));
+    assert!(clock.index().unwrap() > 800_000_000_000_000);
+}
+
+/// A source that sets its phase anew, here by 0.6 of a period: anchored, that arrival is on its
+/// grid, and the ticks after it are on theirs.
+#[test]
+fn an_anchored_tick_takes_the_phase_and_keeps_the_period() {
+    let mut clock = locked(48);
+    let start = 47.6 * PERIOD;
+    assert_eq!(clock.anchor(at(start)), TickState::Acquiring);
+    assert_eq!(clock.index(), Some(48));
+    assert!((period(&clock) - PERIOD).abs() < 1e-6);
+    let position = clock.position(at(start)).unwrap();
+    assert!((position - 48.0).abs() < 1e-3, "{position}");
+    for n in 1..30 {
+        clock.tick(at(start + f64::from(n) * PERIOD));
+    }
+    assert_eq!(clock.state(), TickState::Locked);
+    assert_eq!(clock.index(), Some(77));
+    assert_eq!(clock.counts(), TickCounts::default());
+}
+
+#[test]
+fn an_anchored_tick_after_a_silence_has_the_old_period_at_once() {
+    let mut clock = locked(48);
+    assert_eq!(clock.anchor(at(100.0)), TickState::Acquiring);
+    assert!((period(&clock) - PERIOD).abs() < 1e-6);
+    assert_eq!(clock.index(), Some(48));
+    let next = clock.position(at(100.0 + PERIOD)).unwrap();
+    assert!((next - 49.0).abs() < 1e-3, "{next}");
+}
+
+#[test]
+fn an_anchored_tick_without_a_period_is_a_tick() {
+    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    assert_eq!(clock.anchor(at(1.0)), TickState::Seeding);
+    assert_eq!(clock.anchor(at(1.0 + PERIOD)), TickState::Acquiring);
+    assert_eq!(clock.index(), Some(1));
 }
 
 /// Two arrivals together, or longer apart than 200 ms, are no period.

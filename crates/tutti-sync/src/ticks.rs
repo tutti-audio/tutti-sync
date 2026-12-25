@@ -124,6 +124,37 @@ impl Tracking {
         })
     }
 
+    /// The wide loop from a tick at `at` and a period known from before.
+    fn resume(at: Instant, period: f64) -> Option<Self> {
+        let filter = DelayLockedLoop::new(WIDE, at, Seconds::new(period))?;
+        Some(Self {
+            filter,
+            latest: at,
+            state: TickState::Acquiring,
+            residual: 0.0,
+            on_time: 0,
+            squares: 0.0,
+            variance: 0.0,
+            drifting: 0,
+            outlier: 0.0,
+            outliers: 0,
+        })
+    }
+
+    /// Takes the phase from a tick at `at` and finds the source again with the wide loop.
+    fn anchor(&mut self, at: Instant) {
+        self.filter.anchor(at);
+        self.filter.set_bandwidth(WIDE);
+        self.latest = at;
+        self.state = TickState::Acquiring;
+        self.residual = 0.0;
+        self.on_time = 0;
+        self.squares = 0.0;
+        self.drifting = 0;
+        self.outlier = 0.0;
+        self.outliers = 0;
+    }
+
     /// Updates the loop with a tick within half a period of its prediction.
     fn follow(&mut self, at: Instant, settings: &TickSettings) {
         self.outlier = 0.0;
@@ -180,6 +211,19 @@ enum Seen {
     Nothing,
     One(Instant),
     Tracking(Tracking),
+    /// Silent since the tick at `latest`, with the period it had.
+    Lost {
+        latest: Instant,
+        period: f64,
+    },
+    /// Ticks again after a silence, not yet a spacing apart: `lost` is the last tick before the
+    /// silence and `count` the ticks up to it.
+    Returning {
+        lost: Instant,
+        count: u64,
+        period: f64,
+        latest: Instant,
+    },
 }
 
 /// A periodic tick followed from its arrival times: a delay-locked loop, a count of ticks and
@@ -203,6 +247,9 @@ enum Seen {
 ///   in a row that fit neither start the loop again from the last two.
 /// - A silence of four periods or the settings' least, whichever is longer, loses the source:
 ///   [`expire`](Self::expire) at [`deadline`](Self::deadline).
+/// - The source that returns is taken up with the period it had, under the wide loop, from the
+///   first tick spaced from the one before; the silence is counted as ticks of that period.
+///   That count is right if the source went on at its tempo, and an estimate otherwise.
 ///
 /// Every call takes constant time and none allocates. The arrivals are those of one input, so
 /// they do not go back.
@@ -250,14 +297,47 @@ impl Ticks {
 
     /// Takes a tick that arrived at `at`.
     ///
-    /// One that arrives at or after the [`deadline`](Self::deadline) is the first of a new
-    /// source, as if [`expire`](Self::expire) had been called: call that first to learn of the
-    /// loss.
+    /// One that arrives at or after the [`deadline`](Self::deadline) is the first after a loss,
+    /// as if [`expire`](Self::expire) had been called: call that first to learn of it.
     pub fn tick(&mut self, at: Instant) -> TickState {
         self.expire(at);
+        let before = self.count;
         self.count = self.count.saturating_add(1);
         match &mut self.seen {
             Seen::Nothing => self.seen = Seen::One(at),
+            &mut Seen::Lost { latest, period } => {
+                self.seen = Seen::Returning {
+                    lost: latest,
+                    count: before,
+                    period,
+                    latest: at,
+                };
+            }
+            &mut Seen::Returning {
+                lost,
+                count,
+                period,
+                latest,
+            } => {
+                // Ticks delivered together after a stall were each counted as they came: the
+                // silence is measured once they are spaced again, and takes them in.
+                if at.duration_since(latest).as_secs_f64() < self.settings.min_period {
+                    self.seen = Seen::Returning {
+                        lost,
+                        count,
+                        period,
+                        latest: at,
+                    };
+                } else {
+                    // A silence too long to count saturates.
+                    let elapsed = at.duration_since(lost).as_secs_f64() / period;
+                    let counted = count.saturating_add((elapsed + 0.5) as u64);
+                    let missed = counted.saturating_sub(self.count);
+                    self.counts.missed = self.counts.missed.saturating_add(missed);
+                    self.count = self.count.max(counted);
+                    self.seen = Tracking::resume(at, period).map_or(Seen::One(at), Seen::Tracking);
+                }
+            }
             Seen::One(first) => {
                 let first = *first;
                 let apart = at.duration_since(first).as_secs_f64();
@@ -315,13 +395,35 @@ impl Ticks {
         self.state()
     }
 
-    /// Forgets the source if `now` has reached the [`deadline`](Self::deadline), and says
-    /// whether it did: the source is lost, and the next tick starts again. The count of ticks
-    /// goes on.
+    /// Takes a tick whose place on the source's grid is known: the period stays and the phase is
+    /// this arrival's, under the wide loop until it locks again. The first Timing Clock after a
+    /// MIDI Start is one, since a source may set its phase anew there.
+    ///
+    /// The period is the one from before even after a silence. Without one this is a
+    /// [`tick`](Self::tick).
+    pub fn anchor(&mut self, at: Instant) -> TickState {
+        self.expire(at);
+        match &mut self.seen {
+            Seen::Tracking(tracking) => tracking.anchor(at),
+            &mut Seen::Lost { period, .. } | &mut Seen::Returning { period, .. } => {
+                self.seen = Tracking::resume(at, period).map_or(Seen::One(at), Seen::Tracking);
+            }
+            Seen::Nothing | Seen::One(_) => return self.tick(at),
+        }
+        self.count = self.count.saturating_add(1);
+        self.state()
+    }
+
+    /// Loses the source if `now` has reached the [`deadline`](Self::deadline), and says
+    /// whether it did. The period and the count are kept for its return.
     pub fn expire(&mut self, now: Instant) -> bool {
+        let Seen::Tracking(tracking) = &self.seen else {
+            return false;
+        };
+        let (latest, period) = (tracking.latest, tracking.filter.period().get());
         let lost = self.deadline().is_some_and(|deadline| now >= deadline);
         if lost {
-            self.seen = Seen::Nothing;
+            self.seen = Seen::Lost { latest, period };
         }
         lost
     }
@@ -344,7 +446,7 @@ impl Ticks {
     pub fn state(&self) -> TickState {
         match &self.seen {
             Seen::Tracking(tracking) => tracking.state,
-            Seen::Nothing | Seen::One(_) => TickState::Seeding,
+            _ => TickState::Seeding,
         }
     }
 
@@ -353,7 +455,7 @@ impl Ticks {
     pub fn period(&self) -> Option<Seconds> {
         match &self.seen {
             Seen::Tracking(tracking) => Some(tracking.filter.period()),
-            Seen::Nothing | Seen::One(_) => None,
+            _ => None,
         }
     }
 
