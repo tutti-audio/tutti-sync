@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+# Equals the pinned development toolchain in `rust-toolchain.toml`.
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tutti-audio/tutti-sync"
+
+[workspace.dependencies]
+# The sibling repositories are git dependencies, pinned by revision, until they are on
+# crates.io. The crates of one repository share one revision.
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "a67f60508d043c9d573a9a0b152c481ab962e270", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "ec07fc2d6adf370212e88c8a86dd9150d3ba4057", version = "0.1.0", default-features = false }
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+# `cfg(docsrs)` (docs.rs) is set from outside the build.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+missing_docs = "warn"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+debug_assert_with_mut_call = "warn"

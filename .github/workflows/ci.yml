@@ -1,0 +1,92 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --all --check
+      # Every tutti-audio repository is in Cargo.lock at one revision, or its types do not unify.
+      - run: ci/check-revisions.sh Cargo.lock
+      - run: ci/check-revisions-test.sh
+      - run: cargo clippy --workspace --all-targets --all-features --locked
+      - run: cargo clippy --workspace --all-targets --no-default-features --locked
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo doc --workspace --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo check --workspace --target wasm32-unknown-unknown --locked
+      # The crates are no_std: build each for a target with no std.
+      - run: |
+          for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | .name'); do
+            cargo build -p "$crate" --no-default-features --target x86_64-unknown-none --locked
+            cargo build -p "$crate" --all-features --target x86_64-unknown-none --locked
+          done
+      # A target with no 64-bit atomics and no std: each crate builds for it alone, with no features and with all.
+      - run: |
+          for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | .name'); do
+            cargo build -p "$crate" --no-default-features --target thumbv7em-none-eabihf --locked
+            cargo build -p "$crate" --all-features --target thumbv7em-none-eabihf --locked
+          done
+
+  # `cfg(docsrs)` is how docs.rs builds the docs: it needs nightly (`feature(doc_cfg)`).
+  docsrs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo +nightly doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+
+  # Each dependency's lower bound is a version that builds: resolve every direct
+  # dependency to its minimum and check all targets.
+  min-versions:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo update -Zdirect-minimal-versions
+      - run: cargo check --workspace --all-features --all-targets
+
+  # The published package: the files it names exist, and nothing of the development tree
+  # (tests, benches, workflows, the CI configuration) goes with it.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: |
+          for crate in tutti-sync; do
+            files=$(cargo package -p "$crate" --list --locked)
+            for required in Cargo.toml README.md LICENSE-MIT LICENSE-APACHE src/lib.rs; do
+              echo "$files" | grep -qx "$required" || { echo "missing from the $crate package: $required"; exit 1; }
+            done
+            if echo "$files" | grep -E '^(fuzz|tests|benches|\.github)/|^(deny\.toml|release-plz\.toml|rust-toolchain\.toml)$'; then
+              echo "development files in the $crate package"; exit 1
+            fi
+          done
+
+  # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The binary, not the Docker action: the action pulls its image from Docker Hub, which
+      # refuses the runners at times. Same deny.toml, same version as a local `cargo deny`.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny check
