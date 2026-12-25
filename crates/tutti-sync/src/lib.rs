@@ -1,5 +1,8 @@
 //! Follows another machine's tempo and position.
 //!
+//! - [`DelayLockedLoop`] turns the jittery arrivals of a periodic tick into a filtered time
+//!   for each and a filtered period.
+//!
 //! The crate is sans-IO: it reads no clock and starts no thread. Every call takes the time it
 //! is given, as an [`Instant`](tutti_ump::Instant) of the input the messages arrive on. The
 //! crate is `no_std` and has no `unsafe` code.
@@ -11,8 +14,12 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod dll;
+
 pub use tutti_ump;
 pub use tutti_units;
+
+pub use dll::DelayLockedLoop;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
