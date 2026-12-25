@@ -146,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-sync-midi"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "tutti-midi1",
+ "tutti-sync",
+]
+
+[[package]]
 name = "tutti-tempo"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=a67f60508d043c9d573a9a0b152c481ab962e270#a67f60508d043c9d573a9a0b152c481ab962e270"

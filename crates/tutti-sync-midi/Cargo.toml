@@ -1,0 +1,28 @@
+[package]
+name = "tutti-sync-midi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Reads MIDI Clock, with its Start, Stop, Continue and Song Position Pointer, into the events tutti-sync follows, sans-IO"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+exclude = ["tests/"]
+keywords = ["audio", "sync", "midi-clock", "daw", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The events the reader gives and the tick follower it reads clocks with.
+tutti-sync = { workspace = true }
+# The System messages it takes.
+tutti-midi1 = { workspace = true }
+
+[dev-dependencies]
+assert_no_alloc = { version = "1.1.2", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

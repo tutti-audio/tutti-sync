@@ -9,7 +9,11 @@ Clock being one, from its arrival times (the period, the position between two ti
 loss), and keeps a [tutti-timeline](https://github.com/tutti-audio/tutti-timeline) transport
 with a source's starts, stops, locates and readings.
 
-The crates are under [`crates/`](crates), each with its own README.
+The crates are under [`crates/`](crates), each with its own README:
+
+- [`tutti-sync`](crates/tutti-sync): the tick follower and the transport follower.
+- [`tutti-sync-midi`](crates/tutti-sync-midi): reads MIDI Clock with its Start, Stop, Continue
+  and Song Position Pointer.
 
 It builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics and no std. CI checks it.
 
