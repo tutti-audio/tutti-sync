@@ -23,6 +23,10 @@ tutti-universal-sysex = { workspace = true }
 
 [dev-dependencies]
 assert_no_alloc = { version = "1.1.2", default-features = false }
+# `tests/midi/mtc_out.rs`: what `MtcOut` sends, from a node rig, into the reader and the
+# follower.
+tutti-nodes-midi = { workspace = true }
+tutti-graph-node = { workspace = true, features = ["testing"] }
 
 [package.metadata.docs.rs]
 all-features = true

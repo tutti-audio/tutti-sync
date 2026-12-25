@@ -34,4 +34,10 @@ allow-git = [
     "https://github.com/tutti-audio/tutti-units",
     "https://github.com/tutti-audio/tutti-midi-spec",
     "https://github.com/tutti-audio/tutti-timeline",
+    # What the dev-dependency on `tutti-nodes-midi` brings.
+    "https://github.com/tutti-audio/tutti-nodes",
+    "https://github.com/tutti-audio/tutti-graph",
+    "https://github.com/tutti-audio/tutti-buffers",
+    "https://github.com/tutti-audio/tutti-dsp",
+    "https://github.com/tutti-audio/tutti-rt",
 ]
