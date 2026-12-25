@@ -199,3 +199,72 @@ fn phase_runs_from_the_latest_tick_to_the_next() {
     }
     assert!((filter.phase(at(1.015)) + 0.25).abs() < 1e-9);
 }
+
+/// The least-squares straight line through `times`, the `i`th at `i`: its place at the last and
+/// its slope.
+fn line(times: &[f64]) -> (f64, f64) {
+    let n = times.len() as f64;
+    let mean_i = (n - 1.0) / 2.0;
+    let mean_t = times.iter().sum::<f64>() / n;
+    let (mut cross, mut square) = (0.0, 0.0);
+    for (i, t) in times.iter().enumerate() {
+        let from = i as f64 - mean_i;
+        cross += from * (t - mean_t);
+        square += from * from;
+    }
+    let slope = cross / square;
+    (mean_t + slope * (n - 1.0 - mean_i), slope)
+}
+
+/// Until the bandwidth's gains are the larger, the loop is the least-squares line through every
+/// tick: at 0.5 Hz over clocks at 120 bpm, past thirty of them.
+#[test]
+fn the_first_ticks_are_fitted_with_a_line() {
+    let period = clock_period(120.0);
+    let mut random = Random::new();
+    let stamps: Vec<Instant> = (0..30)
+        .map(|n| at(START + f64::from(n) * period + random.jitter(1e-3)))
+        .collect();
+    let times: Vec<f64> = stamps
+        .iter()
+        .map(|stamp| stamp.duration_since(stamps[0]).as_secs_f64())
+        .collect();
+    let apart = seconds(times[1]);
+    let mut filter = DelayLockedLoop::new(hz(0.5), stamps[0], apart).unwrap();
+    for n in 2..=stamps.len() {
+        filter.tick(stamps[n - 1]);
+        let (place, slope) = line(&times[..n]);
+        assert!((filter.t0 - place).abs() < 1e-9, "{n}: {}", filter.t0);
+        assert!((filter.period().get() - slope).abs() < 1e-9, "{n}");
+    }
+}
+
+/// With a period known from before, the first ticks find the place alone: the mean of what
+/// each says of it. So does a loop resumed and one anchored.
+#[test]
+fn a_known_period_leaves_the_place_to_be_found() {
+    // Clocks a whole number of microseconds apart, so that the stamps give it exactly.
+    let period = 0.02;
+    // So narrow that its own gains are next to nothing.
+    let narrow = hz(1e-9);
+    let late = [3e-3, -1e-3, 2e-3, 0.0, -2e-3, 1e-3, 4e-3, -3e-3];
+    let stamp = |n: usize| at(START + n as f64 * period + late[n]);
+    let resumed = DelayLockedLoop::resume(narrow, stamp(0), seconds(period)).unwrap();
+    let mut anchored = DelayLockedLoop::new(narrow, at(0.0), seconds(period)).unwrap();
+    anchored.tick(at(period));
+    anchored.anchor(stamp(0));
+    for mut filter in [resumed, anchored] {
+        let mut sum = 0.0;
+        for n in 0..late.len() {
+            if n > 0 {
+                filter.tick(stamp(n));
+            }
+            sum += stamp(n).duration_since(stamp(0)).as_secs_f64() - n as f64 * period;
+            let place = sum / (n + 1) as f64 + n as f64 * period;
+            // The first tick's filtered time is read once there is a second.
+            if n > 0 {
+                assert!((filter.t0 - place).abs() < 1e-6, "{n}: {}", filter.t0);
+            }
+        }
+    }
+}

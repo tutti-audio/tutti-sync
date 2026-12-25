@@ -356,3 +356,51 @@ fn only_a_possible_period_seeds_the_loop() {
         assert_eq!(clock.tick(at(1.0 + apart)), TickState::Acquiring, "{apart}");
     }
 }
+
+/// Quarter Frames of 29.97 frames a second, 400.4 frames of 48 kHz apart, each stamped on the
+/// first frame at or after its time: a stamp is up to `late` behind.
+///
+/// A least-squares line through `n` such stamps has its slope out by at most `late` times the
+/// sum of the slope's positive weights, `(i - (n+1)/2) / (n(n^2-1)/12)`, and its place at the
+/// last out by at most `late` times the sum of the place's, `(6i - 2(n+1)) / (n(n+1))`, which
+/// rises from 1 towards 4/3.
+#[test]
+fn the_first_quarter_frames_give_the_period_of_a_fitted_line() {
+    let period = 1001.0 / 120_000.0;
+    let late = 1.0 / 48_000.0 + 1e-6;
+    let stamp = |time: f64| at((time * 48_000.0).ceil() / 48_000.0);
+    // Starts at each fifth of a frame: the stamps' pattern repeats every five ticks.
+    for start in 0..5 {
+        let start = 1.0 + f64::from(start) / 240_000.0;
+        let mut ticks = Ticks::new(TickSettings::MTC);
+        ticks.tick(stamp(start));
+        for n in 2..=16_u32 {
+            let time = start + f64::from(n - 1) * period;
+            ticks.tick(stamp(time));
+            let count = f64::from(n);
+            let positive = |weight: &dyn Fn(f64) -> f64| {
+                (1..=n).map(|i| weight(f64::from(i)).max(0.0)).sum::<f64>()
+            };
+            let slope =
+                positive(&|i| (i - (count + 1.0) / 2.0) / (count * (count * count - 1.0) / 12.0));
+            let place = positive(&|i| (6.0 * i - 2.0 * (count + 1.0)) / (count * (count + 1.0)));
+
+            let found = ticks.period().unwrap().get();
+            assert!(
+                (found - period).abs() <= slope * late,
+                "tick {n}: period {found}"
+            );
+            let arrival = stamp(time);
+            let position = ticks.position(arrival).unwrap();
+            let truth = f64::from(n - 1)
+                + (arrival.duration_since(stamp(start)).as_secs_f64()
+                    + (stamp(start).duration_since(at(0.0)).as_secs_f64() - start)
+                    - f64::from(n - 1) * period)
+                    / period;
+            assert!(
+                ((position - truth) * period).abs() <= place * late,
+                "tick {n}: {position} for {truth}"
+            );
+        }
+    }
+}

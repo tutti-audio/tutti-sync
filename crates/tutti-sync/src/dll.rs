@@ -10,7 +10,8 @@ use tutti_units::{PositiveHz, Seconds};
 const MAX_OMEGA: f64 = 0.5;
 
 /// A second-order delay-locked loop over the arrival times of a periodic tick: it gives each
-/// tick a filtered time and the period a filtered length, in constant memory.
+/// tick a filtered time and the period a filtered length, in constant memory, and it starts
+/// with a growing memory.
 ///
 /// It is the loop of F. Adriaensen, "Using a DLL to filter time", sections 3 and 4. With `t1`
 /// the predicted arrival of the next tick and `e2` the period estimate, a tick arriving at `t`
@@ -18,13 +19,34 @@ const MAX_OMEGA: f64 = 0.5;
 ///
 /// ```text
 /// e   = t - t1
-/// t0  = t1
 /// t1 += b*e + e2
 /// e2 += c*e          w = 2*pi*B*T,  b = sqrt(2)*w,  c = w*w
+/// t0  = t1 - e2
 /// ```
 ///
 /// `B` is the bandwidth and `T` the period at the time the bandwidth is set. `w` is limited to
 /// 0.5, which narrows a bandwidth above `1 / (4πT)`.
+///
+/// `t0` is the latest tick's filtered time, its arrival taken into account; section 4 of
+/// Adriaensen reads the time predicted for it, which leaves its own arrival out.
+///
+/// # The first ticks
+///
+/// A period taken from two arrivals carries their whole error. So the gains are at first
+/// those of a least-squares straight line through every tick seen, the first-degree expanding
+/// memory polynomial filter (Reyneke, Morrison, Kourie and de Ridder, "Polynomial filtering:
+/// to any degree on irregularly sampled data", Automatika 53(4), 2012, section 6.4, after
+/// Morrison, 1969). For the `n`th tick, `n` from 1, it corrects the place by
+/// `2(2n-1) / (n(n+1))` of the residual from the line and the period by `6 / (n(n+1))` of it,
+/// which in the terms above, `t1` being predicted from both, is
+///
+/// ```text
+/// b = 4/n,  c = 6 / (n(n+1))
+/// ```
+///
+/// Each gain is that or the bandwidth's, whichever is larger, so the fit's memory grows until
+/// the loop's takes over, without a step. A loop whose period is known from before fits the
+/// place alone, `b = 1/n` (the same filter of degree 0).
 ///
 /// The loop takes every tick it is given, so it is private: a tick some periods from its
 /// prediction can turn the period estimate negative. [`Ticks`](crate::Ticks) gives it only
@@ -38,6 +60,10 @@ pub(crate) struct DelayLockedLoop {
     e2: f64,
     b: f64,
     c: f64,
+    /// The ticks the loop has been given since it started, the first included.
+    seen: u32,
+    /// The period is from before the loop started: the first ticks find the place alone.
+    period_known: bool,
 }
 
 impl DelayLockedLoop {
@@ -58,8 +84,18 @@ impl DelayLockedLoop {
             e2: period,
             b: 0.0,
             c: 0.0,
+            seen: 1,
+            period_known: false,
         };
         new.set_bandwidth(bandwidth);
+        Some(new)
+    }
+
+    /// As [`new`](Self::new), for a `period` measured before `first`, which the first ticks
+    /// do not measure anew.
+    pub(crate) fn resume(bandwidth: PositiveHz, first: Instant, period: Seconds) -> Option<Self> {
+        let mut new = Self::new(bandwidth, first, period)?;
+        new.period_known = true;
         Some(new)
     }
 
@@ -77,10 +113,23 @@ impl DelayLockedLoop {
     /// The filtered time of this tick is `at` less the residual.
     pub(crate) fn tick(&mut self, at: Instant) -> Seconds {
         let e = self.residual(at).get();
-        self.t0 = self.t1;
-        self.t1 += self.b * e + self.e2;
-        self.e2 += self.c * e;
+        self.seen = self.seen.saturating_add(1);
+        let (b, c) = self.gains();
+        self.t1 += b * e + self.e2;
+        self.e2 += c * e;
+        self.t0 = self.t1 - self.e2;
         Seconds::new(e)
+    }
+
+    /// `b` and `c` for the latest tick: the bandwidth's, or the growing memory's while those
+    /// are larger.
+    fn gains(&self) -> (f64, f64) {
+        let n = f64::from(self.seen);
+        if self.period_known {
+            (self.b.max(1.0 / n), self.c)
+        } else {
+            (self.b.max(4.0 / n), self.c.max(6.0 / (n * (n + 1.0))))
+        }
     }
 
     /// Returns the period estimate, `e2`.
@@ -106,11 +155,13 @@ impl DelayLockedLoop {
     }
 
     /// Takes the phase from a tick at `at`: its filtered time is its arrival. The period and
-    /// the bandwidth stay.
+    /// the bandwidth stay, and the ticks after it find the place anew.
     pub(crate) fn anchor(&mut self, at: Instant) {
         self.epoch = at;
         self.t0 = 0.0;
         self.t1 = self.e2;
+        self.seen = 1;
+        self.period_known = true;
     }
 
     /// Passes over one tick's place without an update: the prediction moves one period on.

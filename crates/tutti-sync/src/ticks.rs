@@ -136,7 +136,7 @@ impl Tracking {
 
     /// The wide loop from a tick at `at` and a period known from before.
     fn resume(at: Instant, period: f64) -> Option<Self> {
-        let filter = DelayLockedLoop::new(WIDE, at, Seconds::new(period))?;
+        let filter = DelayLockedLoop::resume(WIDE, at, Seconds::new(period))?;
         Some(Self {
             filter,
             latest: at,
@@ -244,7 +244,9 @@ enum Seen {
 /// past `√2` the loop is unstable, and its damping falls away from the designed one well
 /// before.
 ///
-/// - The first two ticks a period apart seed a 2 Hz loop, which predicts from then on.
+/// - The first two ticks a period apart seed a 2 Hz loop, which predicts from then on. Over
+///   its first ticks it is a least-squares line through all of them, so no single interval is
+///   left in the period; a loop started again begins so anew.
 /// - [`TickState::Locked`] after [`TickSettings`]' count of ticks in a row within a quarter
 ///   period of their predictions; the loop narrows to 0.5 Hz.
 /// - Four residuals in a row of one sign, each past twice the running deviation (taken as at
