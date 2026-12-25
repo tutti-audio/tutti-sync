@@ -3,7 +3,9 @@ use crate::rig::{AHEAD, CORRECTION, Rig, Source, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{At, Command, LoopRegion, Playback, StopMode};
 use tutti_sync::tutti_units::{Beat, Frame, Seconds};
-use tutti_sync::{Ask, FollowSettings, Following, Freewheel, Intent, SourceEvent};
+use tutti_sync::{
+    Ask, FollowSettings, Following, Freewheel, Intent, Position, Reading, SourceEvent,
+};
 
 const CLOCK: FollowSettings = FollowSettings::MIDI_CLOCK;
 
@@ -76,7 +78,7 @@ fn a_start_too_late_to_catch_up_begins_where_the_source_is() {
     let source = Source::new(rig.time() - 0.3, 100.0);
     let start = SourceEvent::Start {
         at: at(source.started),
-        beat: Beat::ZERO,
+        position: Position::Song(Beat::ZERO),
     };
     let reading = rig.reading(&source);
     let target = rig.target();
@@ -118,13 +120,13 @@ fn a_stop_and_a_start_between_steps_move_without_stopping() {
     let (mut rig, mut source) = rolling(120.0);
     let stop = SourceEvent::Stop {
         at: rig.instant(),
-        beat: Some(Beat::new(8.0)),
+        position: Some(Position::Song(Beat::new(8.0))),
     };
     source.started = rig.time();
     source.shift = 4.0;
     let start = SourceEvent::Start {
         at: rig.instant(),
-        beat: Beat::new(4.0),
+        position: Position::Song(Beat::new(4.0)),
     };
     let reading = rig.reading(&source);
     let commands = rig.step(&[stop, start, reading]);
@@ -197,7 +199,7 @@ fn a_stop_drops_the_integral() {
     rig.roll(&source, 3_000);
     let stop = SourceEvent::Stop {
         at: rig.instant(),
-        beat: Some(Beat::new(16.0)),
+        position: Some(Position::Song(Beat::new(16.0))),
     };
     rig.step(&[stop]);
     for _ in 0..10 {
@@ -255,7 +257,7 @@ fn a_stop_pauses_on_the_source_position() {
     let (mut rig, _) = rolling(120.0);
     let stop = SourceEvent::Stop {
         at: rig.instant(),
-        beat: Some(Beat::new(16.0)),
+        position: Some(Position::Song(Beat::new(16.0))),
     };
     let at = At::Frame(rig.target());
     let commands = rig.step(&[stop]);
@@ -280,8 +282,10 @@ fn a_stop_pauses_on_the_source_position() {
     // Clocks that go on while stopped carry a tempo and no position.
     let idle = SourceEvent::Timing {
         at: rig.instant(),
-        beat: None,
-        tempo: Some(bpm(90.0)),
+        reading: Reading::Song {
+            beat: None,
+            tempo: Some(bpm(90.0)),
+        },
         locked: true,
     };
     rig.step(&[idle]);
@@ -307,7 +311,7 @@ fn a_stop_before_the_start_has_taken_effect_leaves_it_stopped() {
     rig.start(&mut source);
     let stop = SourceEvent::Stop {
         at: rig.instant(),
-        beat: Some(Beat::new(0.0)),
+        position: Some(Position::Song(Beat::new(0.0))),
     };
     rig.step(&[stop]);
     for _ in 0..10 {
@@ -320,7 +324,7 @@ fn a_stop_before_the_start_has_taken_effect_leaves_it_stopped() {
 fn a_pointer_moves_a_stopped_transport() {
     let mut rig = Rig::new(CLOCK);
     let locate = SourceEvent::Locate {
-        beat: Beat::new(12.0),
+        position: Position::Song(Beat::new(12.0)),
     };
     let at = At::Frame(rig.target());
     let commands = rig.step(&[locate]);
@@ -344,7 +348,7 @@ fn a_pointer_leaves_a_rolling_app_alone() {
     rig.give(&[Command::Play { at: At::NextBlock }]);
     rig.render();
     let locate = SourceEvent::Locate {
-        beat: Beat::new(12.0),
+        position: Position::Song(Beat::new(12.0)),
     };
     assert!(rig.step(&[locate]).is_empty());
     for _ in 0..10 {
@@ -412,6 +416,8 @@ fn a_freewheel_ends_in_a_stop_that_only_a_start_leaves() {
         let heard = rig.time() + AHEAD;
         let commands = rig.step(&[]);
         if commands.iter().any(|c| matches!(c, Command::Stop { .. })) {
+            // It stops where it has got to.
+            assert!(!seeks(&commands));
             break heard - lost_at;
         }
         assert!(heard - lost_at < 1.1);
@@ -543,8 +549,10 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
     let mut rig = Rig::looped(CLOCK, Some(region()));
     let idle = SourceEvent::Timing {
         at: rig.instant(),
-        beat: None,
-        tempo: Some(bpm(90.0)),
+        reading: Reading::Song {
+            beat: None,
+            tempo: Some(bpm(90.0)),
+        },
         locked: true,
     };
     let commands = rig.step(&[idle]);
@@ -569,6 +577,8 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
             .intent(intent, rig.machine.transport(), Frame::new(rig.now));
         assert_eq!(reply, Default::default());
     }
+    // A source that states beats is not moved by the app's tempo.
+    assert!(!seeks(&rig.follow(&source)));
     rig.roll(&source, 100);
     // The source's 90 bpm, within the 2 % of the correction.
     let heard = rig
@@ -647,14 +657,14 @@ fn a_start_one_step_after_a_stop_moves_to_where_the_source_is() {
     let (mut rig, mut source) = rolling(120.0);
     let stop = SourceEvent::Stop {
         at: rig.instant(),
-        beat: Some(Beat::new(8.0)),
+        position: Some(Position::Song(Beat::new(8.0))),
     };
     rig.step(&[stop]);
     source.started = rig.time();
     source.shift = 4.0;
     let start = SourceEvent::Start {
         at: rig.instant(),
-        beat: Beat::new(4.0),
+        position: Position::Song(Beat::new(4.0)),
     };
     let reading = rig.reading(&source);
     rig.step(&[start, reading]);

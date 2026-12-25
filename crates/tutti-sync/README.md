@@ -6,7 +6,8 @@ Follows another machine's tempo and position:
   period, the position between two ticks, lock and loss.
 - [`Follower`] takes what a reader says of a source and returns the commands that keep a
   [tutti-timeline](https://github.com/tutti-audio/tutti-timeline) transport with it: start,
-  stop, locate, tempo and a correction of the position.
+  stop, locate, tempo and a correction of the position. A source states beats, and sets the
+  tempo, or states a time, which the app's own tempo map places.
 
 The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
 message. It is `no_std` and has no `unsafe` code.

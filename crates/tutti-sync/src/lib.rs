@@ -30,7 +30,7 @@ pub use tutti_timeline;
 pub use tutti_ump;
 pub use tutti_units;
 
-pub use event::SourceEvent;
+pub use event::{Position, Reading, SourceEvent};
 pub use follower::{
     Ask, Commands, FollowSettings, Follower, Following, Freewheel, Heard, Intent, Reply, Status,
 };

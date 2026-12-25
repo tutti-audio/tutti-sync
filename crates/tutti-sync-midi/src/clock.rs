@@ -2,7 +2,7 @@ use tutti_midi1::system::{Common, Message, RealTime};
 use tutti_sync::arrayvec::ArrayVec;
 use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{Beat, Bpm};
-use tutti_sync::{SourceEvent, TickCounts, TickSettings, TickState, Ticks};
+use tutti_sync::{Position, Reading, SourceEvent, TickCounts, TickSettings, TickState, Ticks};
 
 /// Timing Clocks to a quarter note.
 const CLOCKS: f64 = Message::TIMING_CLOCKS_PER_QUARTER_NOTE as f64;
@@ -59,7 +59,7 @@ enum Pending {
 /// ```
 /// use tutti_sync_midi::ClockReader;
 /// use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
-/// use tutti_sync_midi::tutti_sync::SourceEvent;
+/// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
 /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 /// use tutti_sync_midi::tutti_sync::tutti_units::Beat;
 ///
@@ -69,7 +69,7 @@ enum Pending {
 ///
 /// // The first clock is where the source starts.
 /// let events = reader.read(Message::RealTime(RealTime::TimingClock), at);
-/// assert_eq!(events[0], SourceEvent::Start { at, beat: Beat::ZERO });
+/// assert_eq!(events[0], SourceEvent::Start { at, position: Position::Song(Beat::ZERO) });
 /// ```
 #[derive(Clone, Debug)]
 pub struct ClockReader {
@@ -136,7 +136,7 @@ impl ClockReader {
                     self.resume = self.latest.saturating_add(1);
                     events.push(SourceEvent::Stop {
                         at,
-                        beat: Some(beat_of(self.resume as f64)),
+                        position: Some(Position::Song(beat_of(self.resume as f64))),
                     });
                 }
             }
@@ -147,7 +147,7 @@ impl ClockReader {
                 } else {
                     self.resume = u64::from(midi_beats.get()) * CLOCKS_PER_MIDI_BEAT;
                     events.push(SourceEvent::Locate {
-                        beat: beat_of(self.resume as f64),
+                        position: Position::Song(beat_of(self.resume as f64)),
                     });
                 }
             }
@@ -158,10 +158,12 @@ impl ClockReader {
                 events.push(if core::mem::take(&mut self.playing) {
                     SourceEvent::Stop {
                         at,
-                        beat: Some(Beat::ZERO),
+                        position: Some(Position::Song(Beat::ZERO)),
                     }
                 } else {
-                    SourceEvent::Locate { beat: Beat::ZERO }
+                    SourceEvent::Locate {
+                        position: Position::Song(Beat::ZERO),
+                    }
                 });
             }
             _ => {}
@@ -204,7 +206,7 @@ impl ClockReader {
         if self.playing && self.lost {
             self.playing = false;
             self.lost = false;
-            events.push(SourceEvent::Stop { at, beat: None });
+            events.push(SourceEvent::Stop { at, position: None });
         }
     }
 
@@ -227,7 +229,7 @@ impl ClockReader {
             self.lost = false;
             events.push(SourceEvent::Start {
                 at,
-                beat: beat_of(clock as f64),
+                position: Position::Song(beat_of(clock as f64)),
             });
         }
         let mut beat = None;
@@ -245,8 +247,7 @@ impl ClockReader {
             .and_then(|period| Bpm::new(60.0 / (CLOCKS * period.get())));
         events.push(SourceEvent::Timing {
             at,
-            beat,
-            tempo,
+            reading: Reading::Song { beat, tempo },
             locked: self.ticks.state() == TickState::Locked,
         });
     }

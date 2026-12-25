@@ -6,7 +6,7 @@ use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{Command, LoopRegion, Machine, PlayState, Transport};
 use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
-use tutti_sync::{Commands, FollowSettings, Follower, Heard, SourceEvent};
+use tutti_sync::{Commands, FollowSettings, Follower, Heard, Position, Reading, SourceEvent};
 
 const RATE: f64 = 48_000.0;
 /// The block, which is also the graph's latency: 10 ms.
@@ -16,7 +16,7 @@ pub(crate) const CORRECTION: u64 = 25;
 /// The input's time of frame 0.
 pub(crate) const ORIGIN: f64 = 10.0;
 /// How long after it is rendered a frame is heard.
-const OUTPUT: f64 = 0.02;
+pub(crate) const OUTPUT: f64 = 0.02;
 /// From a reading at a block's start to when the frame its commands go on is heard: the output
 /// delay, the latency and one block.
 pub(crate) const AHEAD: f64 = OUTPUT + 0.02;
@@ -64,7 +64,11 @@ impl Rig {
     }
 
     pub(crate) fn looped(settings: FollowSettings, region: Option<LoopRegion>) -> Self {
-        let map = TempoMap::constant(bpm(120.0));
+        Self::of(settings, TempoMap::constant(bpm(120.0)), region)
+    }
+
+    /// An app whose tempo map is `map`.
+    pub(crate) fn of(settings: FollowSettings, map: TempoMap, region: Option<LoopRegion>) -> Self {
         let transport = Transport::new(
             map,
             MeterMap::default(),
@@ -135,8 +139,10 @@ impl Rig {
     pub(crate) fn reading(&self, source: &Source) -> SourceEvent {
         SourceEvent::Timing {
             at: self.instant(),
-            beat: Some(Beat::new(source.beat(self.time()))),
-            tempo: Some(bpm(source.tempo * source.stated)),
+            reading: Reading::Song {
+                beat: Some(Beat::new(source.beat(self.time()))),
+                tempo: Some(bpm(source.tempo * source.stated)),
+            },
             locked: true,
         }
     }
@@ -159,7 +165,7 @@ impl Rig {
         source.started = self.time();
         let start = SourceEvent::Start {
             at: self.instant(),
-            beat: Beat::new(source.beat(source.started)),
+            position: Position::Song(Beat::new(source.beat(source.started))),
         };
         let reading = self.reading(source);
         self.step(&[start, reading])

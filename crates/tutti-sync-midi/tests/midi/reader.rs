@@ -1,9 +1,9 @@
 use tutti_sync_midi::ClockReader;
 use tutti_sync_midi::tutti_midi1::U14;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
-use tutti_sync_midi::tutti_sync::SourceEvent;
 use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::Beat;
+use tutti_sync_midi::tutti_sync::{Position, Reading, SourceEvent};
 
 /// The period of a Timing Clock at 120 bpm: 1/48 s.
 const PERIOD: f64 = 1.0 / 48.0;
@@ -38,7 +38,11 @@ fn feed(reader: &mut ClockReader, numbers: core::ops::Range<u32>) -> Option<f64>
     let mut beat = None;
     for n in numbers {
         for event in reader.read(clock(), at(f64::from(n))) {
-            if let SourceEvent::Timing { beat: read, .. } = event {
+            if let SourceEvent::Timing {
+                reading: Reading::Song { beat: read, .. },
+                ..
+            } = event
+            {
                 beat = read.map(Beat::get);
             }
         }
@@ -65,7 +69,13 @@ fn assert_beat(beat: Option<f64>, clocks: f64) {
 /// The one event of `events` that is a start, and its beat.
 fn started(events: &[SourceEvent]) -> f64 {
     match events {
-        [SourceEvent::Start { beat, .. }, SourceEvent::Timing { .. }] => beat.get(),
+        [
+            SourceEvent::Start {
+                position: Position::Song(beat),
+                ..
+            },
+            SourceEvent::Timing { .. },
+        ] => beat.get(),
         _ => panic!("not a start: {events:?}"),
     }
 }
@@ -80,7 +90,10 @@ fn a_start_takes_effect_on_the_next_clock() {
     assert!(matches!(
         events[1],
         SourceEvent::Timing {
-            beat: Some(Beat::ZERO),
+            reading: Reading::Song {
+                beat: Some(Beat::ZERO),
+                ..
+            },
             ..
         }
     ));
@@ -94,12 +107,17 @@ fn a_tempo_comes_with_the_first_period() {
     let first = reader.read(clock(), at(0.0));
     assert!(matches!(
         first[..],
-        [SourceEvent::Timing { tempo: None, .. }]
+        [SourceEvent::Timing {
+            reading: Reading::Song { tempo: None, .. },
+            ..
+        }]
     ));
     let second = reader.read(clock(), at(1.0));
     let [
         SourceEvent::Timing {
-            tempo: Some(tempo),
+            reading: Reading::Song {
+                tempo: Some(tempo), ..
+            },
             locked,
             ..
         },
@@ -121,15 +139,17 @@ fn a_continue_resumes_where_the_stop_left_the_source() {
         events[..],
         [SourceEvent::Stop {
             at: at(47.5),
-            beat: Some(Beat::new(2.0))
+            position: Some(Position::Song(Beat::new(2.0)))
         }]
     );
     let idle = reader.read(clock(), at(48.0));
     assert!(matches!(
         idle[..],
         [SourceEvent::Timing {
-            beat: None,
-            tempo: Some(_),
+            reading: Reading::Song {
+                beat: None,
+                tempo: Some(_)
+            },
             ..
         }]
     ));
@@ -148,7 +168,7 @@ fn a_pointer_moves_a_stopped_source() {
     assert_eq!(
         events[..],
         [SourceEvent::Locate {
-            beat: Beat::new(2.5)
+            position: Position::Song(Beat::new(2.5))
         }]
     );
     reader.read(resume(), at(4.5));
@@ -201,7 +221,10 @@ fn a_stop_before_its_clock_cancels_a_start() {
     let events = reader.read(clock(), at(1.0));
     assert!(matches!(
         events[..],
-        [SourceEvent::Timing { beat: None, .. }]
+        [SourceEvent::Timing {
+            reading: Reading::Song { beat: None, .. },
+            ..
+        }]
     ));
 }
 
@@ -234,13 +257,15 @@ fn a_reset_stops_the_source_at_the_start() {
         reader.read(reset, at(47.5))[..],
         [SourceEvent::Stop {
             at: at(47.5),
-            beat: Some(Beat::ZERO)
+            position: Some(Position::Song(Beat::ZERO))
         }]
     );
     reader.read(pointer(16), at(47.6));
     assert_eq!(
         reader.read(reset, at(47.7))[..],
-        [SourceEvent::Locate { beat: Beat::ZERO }]
+        [SourceEvent::Locate {
+            position: Position::Song(Beat::ZERO)
+        }]
     );
     reader.read(resume(), at(47.8));
     assert_eq!(started(&reader.read(clock(), at(48.0))), 0.0);
@@ -258,13 +283,20 @@ fn the_start_clock_sets_the_phase_anew() {
     assert!(matches!(
         events[1],
         SourceEvent::Timing {
-            beat: Some(Beat::ZERO),
+            reading: Reading::Song {
+                beat: Some(Beat::ZERO),
+                ..
+            },
             ..
         }
     ));
     let mut second = None;
     for event in reader.read(clock(), at(49.5)) {
-        if let SourceEvent::Timing { beat, .. } = event {
+        if let SourceEvent::Timing {
+            reading: Reading::Song { beat, .. },
+            ..
+        } = event
+        {
             second = beat.map(Beat::get);
         }
     }
@@ -305,7 +337,13 @@ fn the_position_after_a_silence_counts_it() {
     let mut reader = playing(48);
     let events = reader.read(clock(), at(72.0));
     assert!(matches!(events[0], SourceEvent::Lost { .. }));
-    assert!(matches!(events[1], SourceEvent::Timing { beat: None, .. }));
+    assert!(matches!(
+        events[1],
+        SourceEvent::Timing {
+            reading: Reading::Song { beat: None, .. },
+            ..
+        }
+    ));
     assert_beat(feed(&mut reader, 73..97), 96.0);
 }
 
@@ -322,7 +360,7 @@ fn a_continue_after_a_silence_starts_the_source_again() {
         events[..],
         [SourceEvent::Stop {
             at: at(119.5),
-            beat: None
+            position: None
         }]
     );
     assert_eq!(started(&reader.read(clock(), at(120.0))), 2.0);

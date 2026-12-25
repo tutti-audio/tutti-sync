@@ -6,4 +6,5 @@ mod no_alloc;
 mod random;
 mod rig;
 mod ticks;
+mod time;
 mod trim;

@@ -1,7 +1,7 @@
 use crate::common::{at, clock_period};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use tutti_sync::tutti_units::{Beat, Bpm};
-use tutti_sync::{FollowSettings, Follower, SourceEvent, TickSettings, Ticks};
+use tutti_sync::tutti_units::{Beat, Bpm, PlaybackRate, Seconds};
+use tutti_sync::{FollowSettings, Follower, Position, Reading, SourceEvent, TickSettings, Ticks};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -41,19 +41,42 @@ fn taking_events_does_not_allocate() {
     assert_no_alloc(|| {
         let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
         for event in [
-            SourceEvent::Start { at, beat },
+            SourceEvent::Start {
+                at,
+                position: Position::Song(beat),
+            },
             SourceEvent::Timing {
                 at,
-                beat: Some(beat),
-                tempo: Bpm::new(120.0),
+                reading: Reading::Song {
+                    beat: Some(beat),
+                    tempo: Bpm::new(120.0),
+                },
                 locked: true,
             },
             SourceEvent::Lost { at },
             SourceEvent::Stop {
                 at,
-                beat: Some(beat),
+                position: Some(Position::Song(beat)),
             },
-            SourceEvent::Locate { beat },
+            SourceEvent::Locate {
+                position: Position::Song(beat),
+            },
+            SourceEvent::Start {
+                at,
+                position: Position::Time(Seconds::new(1.0)),
+            },
+            SourceEvent::Timing {
+                at,
+                reading: Reading::Time {
+                    time: Some(Seconds::new(1.0)),
+                    speed: Some(PlaybackRate::UNITY),
+                },
+                locked: true,
+            },
+            SourceEvent::Stop {
+                at,
+                position: Some(Position::Time(Seconds::new(1.0))),
+            },
         ] {
             follower.source(event);
         }
