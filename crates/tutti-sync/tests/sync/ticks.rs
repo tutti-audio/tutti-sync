@@ -150,8 +150,29 @@ fn a_gentle_ramp_stays_narrow_and_a_steep_one_widens() {
     assert!(widens_on_a_ramp(4.0));
 }
 
+/// A ramp of 4 bpm a second lags 3.4 ms. Under arrivals jittered by 1 ms, whose deviation is
+/// 1 ms whatever the lag, that is past twice the deviation, and the loop widens.
+#[test]
+fn a_steep_ramp_widens_the_loop_under_jitter_too() {
+    for seed_clocks in [100, 1_000, 10_000] {
+        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut random = Random::new();
+        let mut time = 1.0;
+        for _ in 0..seed_clocks {
+            time += PERIOD;
+            clock.tick(at(time + random.jitter(1e-3)));
+        }
+        let from = time;
+        let widened = (0..480).any(|_| {
+            time += clock_period(120.0 + 4.0 * (time - from));
+            clock.tick(at(time + random.jitter(1e-3))) == TickState::Relocking
+        });
+        assert!(widened, "after {seed_clocks} clocks");
+    }
+}
+
 /// Arrivals jittered by 1 ms. Four residuals in a row past twice their deviation, of one
-/// sign, come from noise alone about once in a few million clocks, so 100 000 clocks, 35
+/// sign, come from noise alone about once in a million clocks, so 100 000 clocks, 35
 /// minutes at 120 bpm, widen the loop once at most, and it locks again within a second. None
 /// is taken for missed or stray.
 #[test]

@@ -88,11 +88,15 @@ struct Tracking {
     filter: DelayLockedLoop,
     latest: Instant,
     state: TickState,
-    /// Ticks in a row within a quarter period, and the sum of their squared residuals.
+    /// The residual of the latest tick given to the loop.
+    residual: f64,
+    /// Ticks in a row within a quarter period, and the sum of their half squared differences.
     on_time: u32,
     squares: f64,
-    /// The mean square residual while locked.
-    mean_square: f64,
+    /// The variance of the residuals while locked, from the half squared difference of each and
+    /// the one before: a lag that stays or grows slowly, as under a change of tempo, adds
+    /// almost nothing to it.
+    variance: f64,
     /// Residuals in a row past twice the deviation, negative for early ones.
     drifting: i32,
     /// The residual of the tick before, if it was past half a period, and how many such ticks
@@ -110,9 +114,10 @@ impl Tracking {
             filter,
             latest: second,
             state: TickState::Acquiring,
+            residual: 0.0,
             on_time: 0,
             squares: 0.0,
-            mean_square: 0.0,
+            variance: 0.0,
             drifting: 0,
             outlier: 0.0,
             outliers: 0,
@@ -125,10 +130,12 @@ impl Tracking {
         self.outliers = 0;
         let period = self.filter.period().get();
         let e = self.filter.tick(at).get();
-        let square = e * e;
-        if square < period * period / 16.0 {
+        let change = e - self.residual;
+        self.residual = e;
+        let spread = change * change / 2.0;
+        if e.abs() < period / 4.0 {
             self.on_time = self.on_time.saturating_add(1);
-            self.squares += square;
+            self.squares += spread;
         } else {
             self.on_time = 0;
             self.squares = 0.0;
@@ -136,12 +143,10 @@ impl Tracking {
         match self.state {
             TickState::Locked => {
                 let floor = DEVIATION_FLOOR * DEVIATION_FLOOR;
-                let variance = self.mean_square.max(floor);
-                // Every residual counts, one past three deviations as three: dropping the large
-                // ones would bias the estimate low, which would make more of them large.
-                self.mean_square +=
-                    (square.min(9.0 * variance) - self.mean_square) / DEVIATION_TICKS;
-                if square > 4.0 * variance {
+                let variance = self.variance.max(floor);
+                // One stray tick counts as three deviations at most.
+                self.variance += (spread.min(9.0 * variance) - self.variance) / DEVIATION_TICKS;
+                if e * e > 4.0 * variance {
                     self.drifting = if e > 0.0 {
                         self.drifting.max(0) + 1
                     } else {
@@ -161,7 +166,7 @@ impl Tracking {
                 if self.on_time >= settings.lock_after {
                     self.filter.set_bandwidth(NARROW);
                     self.state = TickState::Locked;
-                    self.mean_square = self.squares / f64::from(self.on_time);
+                    self.variance = self.squares / f64::from(self.on_time);
                     self.drifting = 0;
                 }
             }
@@ -189,8 +194,9 @@ enum Seen {
 /// - [`TickState::Locked`] after [`TickSettings`]' count of ticks in a row within a quarter
 ///   period of their predictions; the loop narrows to 0.5 Hz.
 /// - Four residuals in a row of one sign, each past twice the running deviation (taken as at
-///   least 0.5 ms), widen it to 2 Hz until it locks again. Jitter alone does this about once
-///   in a few million ticks.
+///   least 0.5 ms), widen it to 2 Hz until it locks again. The deviation is that of the
+///   jitter, measured from the difference of each residual and the one before, so a lag does
+///   not raise it. Jitter alone widens the loop about once in a million ticks.
 /// - A tick half a period or more from its prediction is not given to the loop. If the next one
 ///   is as far off by the same whole number of periods (to a quarter), those periods were
 ///   missed ticks and are counted; if it is on the old prediction, the odd one was late. Three
