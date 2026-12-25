@@ -1,7 +1,7 @@
 # tutti-sync
 
-Follows another machine's tempo and position (MIDI Clock, MIDI Time Code, MIDI Machine
-Control).
+Follows a periodic tick, such as MIDI Timing Clock, from its arrival times: the period, the
+position between two ticks, lock and loss.
 
 The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
 message. It is `no_std` and has no `unsafe` code.
