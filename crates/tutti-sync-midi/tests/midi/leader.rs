@@ -161,7 +161,7 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
                 follower.source(event);
             }
         }
-        if let Some(event) = reader.expire(instant(time)) {
+        if let Some(event) = reader.on_timeout(instant(time)) {
             follower.source(event);
         }
         let heard = Heard {

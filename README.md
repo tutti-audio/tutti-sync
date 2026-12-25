@@ -82,10 +82,10 @@ impl Following {
     }
 
     /// Takes a source that has gone silent for lost.
-    fn expire(&mut self, now: Instant) {
+    fn on_timeout(&mut self, now: Instant) {
         let event: Option<SourceEvent> = match &mut self.reader {
-            Reader::Clock(clock) => clock.expire(now),
-            Reader::TimeCode(code) => code.expire(now),
+            Reader::Clock(clock) => clock.on_timeout(now),
+            Reader::TimeCode(code) => code.on_timeout(now),
         };
         if let Some(event) = event {
             self.follower.source(event);
@@ -95,7 +95,7 @@ impl Following {
     /// Before the block that starts at `next_block` is rendered. `heard` pairs a frame of the
     /// output with the time it is heard, on the input's clock; `latency` is the graph's.
     fn block(&mut self, now: Instant, heard: Heard, next_block: Frame, latency: Samples) {
-        self.expire(now);
+        self.on_timeout(now);
         let commands = self
             .follower
             .step(self.machine.transport(), heard, next_block, latency);

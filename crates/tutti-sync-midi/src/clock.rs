@@ -113,7 +113,7 @@ impl ClockReader {
     /// loss first if the silence before it was one.
     pub fn read(&mut self, message: Message, at: Instant) -> ClockEvents {
         let mut events = ClockEvents::new();
-        events.extend(self.expire(at));
+        events.extend(self.on_timeout(at));
         match message {
             Message::RealTime(RealTime::TimingClock) => self.clock(at, &mut events),
             Message::RealTime(RealTime::Start) => {
@@ -173,9 +173,9 @@ impl ClockReader {
 
     /// Returns [`SourceEvent::Lost`] if a playing source has been silent until the
     /// [`deadline`](Self::deadline) and `now` has reached it.
-    pub fn expire(&mut self, now: Instant) -> Option<SourceEvent> {
+    pub fn on_timeout(&mut self, now: Instant) -> Option<SourceEvent> {
         let deadline = self.ticks.deadline()?;
-        if !(self.ticks.expire(now) && self.playing) {
+        if !(self.ticks.on_timeout(now) && self.playing) {
             return None;
         }
         self.lost = true;

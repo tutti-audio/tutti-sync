@@ -447,7 +447,7 @@ impl Follower {
         let transport = transport.at(target);
         let kept = self.take_kept(transport);
         let map = &kept.tempo;
-        let rate = transport.rate().get();
+        let rate = transport.sample_rate().get();
         // The instant the frame `target` is heard, less the instant `since`, in seconds.
         let until_heard = |since: Instant| {
             let ahead = target.get() as f64 - heard.frame.get() as f64;

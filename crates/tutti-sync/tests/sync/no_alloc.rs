@@ -26,7 +26,7 @@ fn following_ticks_does_not_allocate() {
         ] {
             give(n);
         }
-        clock.expire(at(10.0));
+        clock.on_timeout(at(10.0));
         clock.tick(at(10.0));
         clock.tick(at(10.0 + period));
         clock.anchor(at(10.0 + 2.5 * period));

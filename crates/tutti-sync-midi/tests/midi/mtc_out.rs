@@ -207,7 +207,7 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
         for (sent, packet) in wire.drain(..) {
             events.extend(input.packet(packet, instant(sent)));
         }
-        events.extend(input.reader.expire(instant(now)));
+        events.extend(input.reader.on_timeout(instant(now)));
         for event in events {
             if let SourceEvent::Timing {
                 at,
