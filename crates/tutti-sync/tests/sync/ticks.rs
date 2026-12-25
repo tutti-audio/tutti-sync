@@ -108,6 +108,35 @@ fn a_tempo_halved_starts_the_loop_again() {
     assert!((position - 50.0).abs() < 1e-3, "{position}");
 }
 
+/// A source that moves its phase by 0.65 of a period is as far off on each tick after, but by
+/// no whole number of periods: nothing was missed, and the third starts the loop again.
+#[test]
+fn a_moved_phase_is_not_counted_as_a_missed_clock() {
+    let mut clock = locked(48);
+    for n in 48..51 {
+        clock.tick(at((f64::from(n) + 0.65) * PERIOD));
+    }
+    assert_eq!(clock.counts().missed, 0);
+    assert_eq!(clock.counts().reseeds, 1);
+    assert_eq!(clock.index(), Some(50));
+    let position = clock.position(at(50.65 * PERIOD)).unwrap();
+    assert!((position - 50.0).abs() < 1e-3, "{position}");
+}
+
+/// Ticks 1.6 periods apart are 0.6 and then 1.2 periods behind. The second is near a whole
+/// period, but not off by what the first was: the tempo changed and nothing was missed.
+#[test]
+fn a_slowdown_is_not_counted_as_a_missed_clock() {
+    let mut clock = locked(48);
+    for n in 1..4 {
+        clock.tick(at((47.0 + 1.6 * f64::from(n)) * PERIOD));
+    }
+    assert_eq!(clock.counts().missed, 0);
+    assert_eq!(clock.counts().reseeds, 1);
+    assert_eq!(clock.index(), Some(50));
+    assert!((period(&clock) - 1.6 * PERIOD).abs() < 1e-6);
+}
+
 /// Ticks `period` apart after the 48 clean ones, until `clock` leaves `Locked` or `ticks`
 /// have passed. Returns the tick it left on, counted from 1.
 fn leaves_lock(clock: &mut Ticks, period: f64, ticks: u32) -> Option<u32> {

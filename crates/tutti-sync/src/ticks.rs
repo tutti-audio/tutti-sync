@@ -198,8 +198,8 @@ enum Seen {
 ///   jitter, measured from the difference of each residual and the one before, so a lag does
 ///   not raise it. Jitter alone widens the loop about once in a million ticks.
 /// - A tick half a period or more from its prediction is not given to the loop. If the next one
-///   is as far off by the same whole number of periods (to a quarter), those periods were
-///   missed ticks and are counted; if it is on the old prediction, the odd one was late. Three
+///   is off by the same, and that is a whole number of periods (each to a quarter of one),
+///   those periods were missed ticks and are counted; if it is on the old prediction, the odd one was late. Three
 ///   in a row that fit neither start the loop again from the last two.
 /// - A silence of four periods or the settings' least, whichever is longer, loses the source:
 ///   [`expire`](Self::expire) at [`deadline`](Self::deadline).
@@ -275,9 +275,15 @@ impl Ticks {
                     tracking.follow(at, &self.settings);
                 } else {
                     let before = tracking.outlier;
-                    // The whole periods the tick before was late by, if it was.
+                    // The whole periods the tick before was late by, to the nearest.
                     let periods = (before / period + 0.5) as u32;
-                    if before > 0.0 && periods >= 1 && (e - before).abs() < period / 4.0 {
+                    let shift = f64::from(periods) * period;
+                    // Missed ticks leave a whole number of periods, twice over. A source that
+                    // moved its phase leaves the same shift twice and no whole number.
+                    if periods >= 1
+                        && (e - shift).abs() < period / 4.0
+                        && (e - before).abs() < period / 4.0
+                    {
                         self.counts.missed = self.counts.missed.saturating_add(u64::from(periods));
                         self.count = self.count.saturating_add(u64::from(periods));
                         tracking.filter.skip(periods);
