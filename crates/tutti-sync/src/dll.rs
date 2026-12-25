@@ -26,27 +26,11 @@ const MAX_OMEGA: f64 = 0.5;
 /// `B` is the bandwidth and `T` the period at the time the bandwidth is set. `w` is limited to
 /// 0.5, which narrows a bandwidth above `1 / (4πT)`.
 ///
-/// The loop takes every tick it is given. A tick far from its prediction (about half a period
-/// or more) is not jitter, and the caller keeps it out, as [`Ticks`](crate::Ticks) does.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_sync::DelayLockedLoop;
-/// use tutti_sync::tutti_ump::Instant;
-/// use tutti_sync::tutti_units::{PositiveHz, Seconds};
-///
-/// let half_hertz = PositiveHz::new(0.5).unwrap();
-/// let first = Instant::from_micros(0);
-/// let mut filter = DelayLockedLoop::new(half_hertz, first, Seconds::new(0.02)).unwrap();
-///
-/// // A tick on time leaves no residual.
-/// assert_eq!(filter.tick(Instant::from_micros(20_000)), Seconds::new(0.0));
-/// // Half way to the next one.
-/// assert!((filter.phase(Instant::from_micros(30_000)) - 0.5).abs() < 1e-9);
-/// ```
+/// The loop takes every tick it is given, so it is private: a tick some periods from its
+/// prediction can turn the period estimate negative. [`Ticks`](crate::Ticks) gives it only
+/// those within half a period, which keeps the estimate above zero.
 #[derive(Clone, Debug)]
-pub struct DelayLockedLoop {
+pub(crate) struct DelayLockedLoop {
     /// The first tick: `t0` and `t1` are seconds after it.
     epoch: Instant,
     t0: f64,
@@ -62,7 +46,7 @@ impl DelayLockedLoop {
     ///
     /// `None` if `period` is not finite and longer than zero.
     #[must_use]
-    pub fn new(bandwidth: PositiveHz, first: Instant, period: Seconds) -> Option<Self> {
+    pub(crate) fn new(bandwidth: PositiveHz, first: Instant, period: Seconds) -> Option<Self> {
         let period = period.get();
         if !(period.is_finite() && period > 0.0) {
             return None;
@@ -81,7 +65,7 @@ impl DelayLockedLoop {
 
     /// Changes the bandwidth, with coefficients for the present period estimate. The
     /// prediction and the estimate stay.
-    pub fn set_bandwidth(&mut self, bandwidth: PositiveHz) {
+    pub(crate) fn set_bandwidth(&mut self, bandwidth: PositiveHz) {
         let omega = (2.0 * PI * bandwidth.get() * self.e2).min(MAX_OMEGA);
         self.b = SQRT_2 * omega;
         self.c = omega * omega;
@@ -91,7 +75,7 @@ impl DelayLockedLoop {
     /// predicted time it came, negative if before.
     ///
     /// The filtered time of this tick is `at` less the residual.
-    pub fn tick(&mut self, at: Instant) -> Seconds {
+    pub(crate) fn tick(&mut self, at: Instant) -> Seconds {
         let e = self.residual(at).get();
         self.t0 = self.t1;
         self.t1 += self.b * e + self.e2;
@@ -101,7 +85,7 @@ impl DelayLockedLoop {
 
     /// Returns the period estimate, `e2`.
     #[must_use]
-    pub fn period(&self) -> Seconds {
+    pub(crate) fn period(&self) -> Seconds {
         Seconds::new(self.e2)
     }
 
@@ -110,7 +94,7 @@ impl DelayLockedLoop {
     ///
     /// It is past 1 once the next tick is overdue and negative before `t0`.
     #[must_use]
-    pub fn phase(&self, at: Instant) -> f64 {
+    pub(crate) fn phase(&self, at: Instant) -> f64 {
         let span = self.t1 - self.t0;
         let span = if span > 0.0 { span } else { self.e2 };
         (self.since_epoch(at) - self.t0) / span
@@ -144,3 +128,6 @@ impl DelayLockedLoop {
         micros * 1e-6
     }
 }
+
+#[cfg(test)]
+mod tests;

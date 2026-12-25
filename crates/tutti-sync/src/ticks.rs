@@ -1,4 +1,4 @@
-use crate::DelayLockedLoop;
+use crate::dll::DelayLockedLoop;
 use core::time::Duration;
 use tutti_ump::Instant;
 use tutti_units::{PositiveHz, Seconds};
@@ -177,8 +177,13 @@ enum Seen {
     Tracking(Tracking),
 }
 
-/// A periodic tick followed from its arrival times: a [`DelayLockedLoop`], a count of ticks and
+/// A periodic tick followed from its arrival times: a delay-locked loop, a count of ticks and
 /// the rules for lock, a change of tempo, a missed or stray tick and silence.
+///
+/// The loop is the second-order one of F. Adriaensen, "Using a DLL to filter time", sections 3
+/// and 4. Its angular step `2πBT`, `B` the bandwidth and `T` the period, is limited to 0.5:
+/// past `√2` the loop is unstable, and its damping falls away from the designed one well
+/// before.
 ///
 /// - The first two ticks a period apart seed a 2 Hz loop, which predicts from then on.
 /// - [`TickState::Locked`] after [`TickSettings`]' count of ticks in a row within a quarter

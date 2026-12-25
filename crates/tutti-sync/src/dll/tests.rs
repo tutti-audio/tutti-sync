@@ -1,6 +1,29 @@
-use crate::common::{Random, at, clock_period, hz, seconds};
+use super::DelayLockedLoop;
 use core::f64::consts::{PI, SQRT_2};
-use tutti_sync::DelayLockedLoop;
+use tutti_ump::Instant;
+use tutti_units::{PositiveHz, Seconds};
+
+#[path = "../../tests/sync/random.rs"]
+mod random;
+use random::Random;
+
+fn hz(hz: f64) -> PositiveHz {
+    PositiveHz::new(hz).unwrap()
+}
+
+/// The instant `seconds` after the origin, to the microsecond.
+fn at(seconds: f64) -> Instant {
+    Instant::from_micros((seconds * 1e6).round() as u64)
+}
+
+fn seconds(seconds: f64) -> Seconds {
+    Seconds::new(seconds)
+}
+
+/// The spacing of MIDI Timing Clocks at `bpm`: 24 to a quarter note.
+fn clock_period(bpm: f64) -> f64 {
+    60.0 / bpm / 24.0
+}
 
 /// Far enough from the origin that a jittered first tick is still after it.
 const START: f64 = 1.0;

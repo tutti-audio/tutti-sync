@@ -1,6 +1,6 @@
-//! The loop and the tick follower, from constructed arrival times.
+//! The tick follower, from constructed arrival times.
 
 mod common;
-mod dll;
 mod no_alloc;
+mod random;
 mod ticks;

@@ -3,11 +3,11 @@ name = "tutti-sync"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Follows another machine's tempo and position: a delay-locked loop over jittery arrivals, sans-IO"
+description = "Follows a periodic tick such as MIDI Timing Clock from its jittery arrivals: period, position, lock and loss, sans-IO"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-exclude = ["tests/"]
+exclude = ["tests/", "src/**/tests.rs"]
 keywords = ["audio", "sync", "midi-clock", "daw", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 

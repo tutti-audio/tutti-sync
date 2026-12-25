@@ -1,4 +1,5 @@
-use crate::common::{PERIOD, Random, at, clock_period, feed, locked};
+use crate::common::{PERIOD, at, clock_period, feed, locked};
+use crate::random::Random;
 use core::time::Duration;
 use tutti_sync::tutti_ump::Instant;
 use tutti_sync::{TickCounts, TickSettings, TickState, Ticks};
