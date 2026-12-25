@@ -9,7 +9,7 @@ const CLOCKS: f64 = Message::TIMING_CLOCKS_PER_QUARTER_NOTE as f64;
 /// Timing Clocks to a MIDI beat, a sixteenth note, the unit of a Song Position Pointer.
 const CLOCKS_PER_MIDI_BEAT: u64 = Message::TIMING_CLOCKS_PER_QUARTER_NOTE as u64 / 4;
 
-/// The events of one message, in order: at most a loss, a start and a reading.
+/// The events of one message, in order: at most three, a loss, a stop and a locate.
 pub type ClockEvents = ArrayVec<SourceEvent, 3>;
 
 /// What a [`ClockReader`] has counted since it was made.
@@ -33,23 +33,24 @@ enum Pending {
 /// Beats are quarter notes, counted from the source's Start: a Timing Clock is a 24th of one,
 /// and a Song Position Pointer's MIDI beat a sixteenth note, six clocks.
 ///
-/// - **Start** and **Continue** take effect on the next Timing Clock, which is the source at
-///   beat 0, or where it stopped or was last pointed to. That clock sets the phase anew and
-///   gives [`SourceEvent::Start`] with a reading. A Start while playing starts again; a
-///   Continue while playing does nothing.
+/// - **Start** and **Continue** take effect on the next Timing Clock (MIDI 1.0 Detailed
+///   Specification, p. 30), which is the source at beat 0, or where it stopped or was last
+///   pointed to. That clock sets the phase anew and gives [`SourceEvent::Start`] with a
+///   reading. Either of them while the source plays is redundant and ignored (p. 32).
 /// - **Stop** stops the source where its next clock would have been, which is where a Continue
-///   resumes. A Stop before the clock a Start waits for cancels it.
-/// - **Song Position Pointer** moves a stopped source. One that arrives while it plays is not
-///   acted on and is counted: `ClockOut` in tutti-nodes states, from the MIDI 1.0 Detailed
-///   Specification, p. 29, that the message "may only be sent when the system is not playing".
+///   resumes (p. 31). A Stop before the clock a Start waits for cancels it.
+/// - **Song Position Pointer** moves a source that does not play. It may only be sent then
+///   (p. 29), so one that arrives while the source plays is not acted on and is counted.
+/// - **System Reset** stops the source and puts it at beat 0 (p. 33).
 /// - **Timing Clock** gives a reading: the tempo as soon as there is a period, and the position
 ///   while playing. Sources may send clocks while stopped, which give the tempo alone.
 /// - **Silence** is [`Ticks`]' rule. While playing it gives [`SourceEvent::Lost`]; the source
 ///   still counts as playing, and when its clocks return the silence is counted as clocks of
 ///   the last period.
-/// - **After a silence**, a Continue or a Song Position Pointer says that the source stopped
-///   without being heard to: it gives [`SourceEvent::Stop`] first, and a Continue with no
-///   pointer starts where the source was when it went silent.
+/// - **After a silence**, a source may have stopped without being heard to. A Start is then
+///   taken, and a Continue or a Song Position Pointer says that it did stop: it gives
+///   [`SourceEvent::Stop`] first, and a Continue with no pointer starts where the source was
+///   when it went silent.
 ///
 /// Other messages are not read. Every call takes constant time and none allocates.
 ///
@@ -115,7 +116,12 @@ impl ClockReader {
         events.extend(self.expire(at));
         match message {
             Message::RealTime(RealTime::TimingClock) => self.clock(at, &mut events),
-            Message::RealTime(RealTime::Start) => self.pending = Some(Pending::Start),
+            Message::RealTime(RealTime::Start) => {
+                // Redundant while playing, unless it may have stopped unheard.
+                if !self.playing || self.lost {
+                    self.pending = Some(Pending::Start);
+                }
+            }
             Message::RealTime(RealTime::Continue) => {
                 self.stopped_unheard(at, &mut events);
                 if !self.playing && self.pending.is_none() {
@@ -144,6 +150,19 @@ impl ClockReader {
                         beat: beat_of(self.resume as f64),
                     });
                 }
+            }
+            Message::RealTime(RealTime::Reset) => {
+                self.pending = None;
+                self.lost = false;
+                self.resume = 0;
+                events.push(if core::mem::take(&mut self.playing) {
+                    SourceEvent::Stop {
+                        at,
+                        beat: Some(Beat::ZERO),
+                    }
+                } else {
+                    SourceEvent::Locate { beat: Beat::ZERO }
+                });
             }
             _ => {}
         }

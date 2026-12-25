@@ -18,6 +18,7 @@ fn reading_messages_does_not_allocate() {
         clock,
         Message::RealTime(RealTime::Start),
         clock,
+        Message::RealTime(RealTime::Reset),
     ];
     let mut reader = ClockReader::new();
     assert_no_alloc(|| {
@@ -29,7 +30,7 @@ fn reading_messages_does_not_allocate() {
         }
         micros += 1_000_000;
         core::hint::black_box(reader.expire(Instant::from_micros(micros)));
-        for message in messages.into_iter().cycle().take(24) {
+        for message in messages.into_iter().cycle().take(28) {
             micros += 20_833;
             core::hint::black_box(reader.read(message, Instant::from_micros(micros)));
         }

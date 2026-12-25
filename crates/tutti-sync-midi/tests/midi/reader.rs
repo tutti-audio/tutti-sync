@@ -176,8 +176,9 @@ fn a_pointer_while_playing_is_counted_and_not_acted_on() {
     let mut reader = playing(24);
     assert!(reader.read(pointer(64), at(23.5)).is_empty());
     assert_beat(feed(&mut reader, 24..48), 47.0);
-    reader.read(start(), at(47.5));
-    assert!(reader.read(pointer(64), at(47.6)).is_empty());
+    reader.read(stop(), at(47.5));
+    reader.read(start(), at(47.6));
+    assert!(reader.read(pointer(64), at(47.7)).is_empty());
     assert_eq!(started(&reader.read(clock(), at(48.0))), 0.0);
     assert_eq!(reader.counts().ignored_pointers, 2);
 }
@@ -204,12 +205,44 @@ fn a_stop_before_its_clock_cancels_a_start() {
     ));
 }
 
+/// M1 p. 32: redundant commands are ignored.
 #[test]
-fn while_playing_a_start_starts_again_and_a_continue_does_nothing() {
+fn a_start_or_a_continue_while_playing_does_nothing() {
     let mut reader = playing(36);
     reader.read(resume(), at(35.5));
     assert_beat(feed(&mut reader, 36..48), 47.0);
     reader.read(start(), at(47.5));
+    assert_beat(feed(&mut reader, 48..60), 59.0);
+}
+
+/// M1 p. 28: a pointer of 4, a Continue and 3 clocks leave the receiver on the 27th clock of
+/// the song, the first being clock 0.
+#[test]
+fn a_pointer_a_continue_and_three_clocks_give_the_27th_clock() {
+    let mut reader = ClockReader::new();
+    reader.read(pointer(4), at(0.0));
+    reader.read(resume(), at(0.5));
+    assert_beat(feed(&mut reader, 1..4), 26.0);
+}
+
+/// M1 p. 33: a System Reset stops playback and sets the song position to 0.
+#[test]
+fn a_reset_stops_the_source_at_the_start() {
+    let reset = Message::RealTime(RealTime::Reset);
+    let mut reader = playing(48);
+    assert_eq!(
+        reader.read(reset, at(47.5))[..],
+        [SourceEvent::Stop {
+            at: at(47.5),
+            beat: Some(Beat::ZERO)
+        }]
+    );
+    reader.read(pointer(16), at(47.6));
+    assert_eq!(
+        reader.read(reset, at(47.7))[..],
+        [SourceEvent::Locate { beat: Beat::ZERO }]
+    );
+    reader.read(resume(), at(47.8));
     assert_eq!(started(&reader.read(clock(), at(48.0))), 0.0);
 }
 
@@ -276,22 +309,6 @@ fn the_position_after_a_silence_counts_it() {
     assert_beat(feed(&mut reader, 73..97), 96.0);
 }
 
-/// A message after a silence gives the loss first, then what it says.
-#[test]
-fn one_clock_can_give_a_loss_a_start_and_a_reading() {
-    let mut reader = playing(48);
-    reader.read(start(), at(47.5));
-    let events = reader.read(clock(), at(72.0));
-    assert!(matches!(
-        events[..],
-        [
-            SourceEvent::Lost { .. },
-            SourceEvent::Start { .. },
-            SourceEvent::Timing { .. }
-        ]
-    ));
-}
-
 /// A cable pulled while the source stops: its Stop is never heard. The Continue that follows
 /// says it stopped, and starts it where the silence began: after 48 clocks, beat 2.
 #[test]
@@ -311,6 +328,7 @@ fn a_continue_after_a_silence_starts_the_source_again() {
     assert_eq!(started(&reader.read(clock(), at(120.0))), 2.0);
 }
 
+/// A message after a silence gives the loss first, then what it says.
 #[test]
 fn a_pointer_after_a_silence_moves_the_source() {
     let mut reader = playing(48);
