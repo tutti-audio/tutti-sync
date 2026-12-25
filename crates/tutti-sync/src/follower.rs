@@ -129,6 +129,10 @@ pub struct Status {
     pub following: Following,
     /// How far the source was ahead of the transport when they were last compared, in seconds
     /// at the source's pace; `None` unless rolling, and from a move until the next comparison.
+    ///
+    /// It is what the readings say. A source that misstates its speed is read on at that
+    /// speed from its latest reading, so the transport keeps an offset from it that this does
+    /// not show: the misstatement times the age of a reading, 0.4 ms for 1 % over 40 ms.
     pub error: Option<Seconds>,
     /// The tempo of a source that states beats, if it has given one.
     pub tempo: Option<Bpm>,
