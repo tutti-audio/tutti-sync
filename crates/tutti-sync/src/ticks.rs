@@ -258,7 +258,7 @@ enum Seen {
 ///   those periods were missed ticks and are counted; if it is on the old prediction, the odd one was late. Three
 ///   in a row that fit neither start the loop again from the last two.
 /// - A silence of four periods or the settings' least, whichever is longer, loses the source:
-///   [`expire`](Self::expire) at [`deadline`](Self::deadline).
+///   [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline).
 /// - The source that returns is taken up with the period it had, under the wide loop, from the
 ///   first tick spaced from the one before; the silence is counted as ticks of that period.
 ///   That count is right if the source went on at its tempo, and an estimate otherwise.
@@ -283,7 +283,7 @@ enum Seen {
 ///
 /// let lost_at = clock.deadline().unwrap();
 /// assert_eq!(lost_at, Instant::from_micros(47 * 20_000 + 100_000));
-/// assert!(clock.expire(lost_at));
+/// assert!(clock.on_timeout(lost_at));
 /// assert_eq!(clock.state(), TickState::Seeding);
 /// ```
 #[derive(Clone, Debug)]
@@ -310,9 +310,9 @@ impl Ticks {
     /// Takes a tick that arrived at `at`.
     ///
     /// One that arrives at or after the [`deadline`](Self::deadline) is the first after a loss,
-    /// as if [`expire`](Self::expire) had been called: call that first to learn of it.
+    /// as if [`on_timeout`](Self::on_timeout) had been called: call that first to learn of it.
     pub fn tick(&mut self, at: Instant) -> TickState {
-        self.expire(at);
+        self.on_timeout(at);
         let before = self.count;
         self.count = self.count.saturating_add(1);
         match &mut self.seen {
@@ -425,7 +425,7 @@ impl Ticks {
     /// The period is the one from before even after a silence. Without one this is a
     /// [`tick`](Self::tick).
     pub fn anchor(&mut self, at: Instant) -> TickState {
-        self.expire(at);
+        self.on_timeout(at);
         match &mut self.seen {
             Seen::Tracking(tracking) => tracking.anchor(at),
             &mut Seen::Lost { period, .. } | &mut Seen::Returning { period, .. } => {
@@ -439,7 +439,7 @@ impl Ticks {
 
     /// Loses the source if `now` has reached the [`deadline`](Self::deadline), and says
     /// whether it did. The period and the count are kept for its return.
-    pub fn expire(&mut self, now: Instant) -> bool {
+    pub fn on_timeout(&mut self, now: Instant) -> bool {
         let Seen::Tracking(tracking) = &self.seen else {
             return false;
         };

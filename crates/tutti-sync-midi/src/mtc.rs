@@ -185,7 +185,7 @@ impl Default for Pieces {
 ///
 /// Give it every Quarter Frame ([`quarter_frame`](Self::quarter_frame)), Full Message
 /// ([`full_message`](Self::full_message)) and handshake ([`handshake`](Self::handshake)) of one
-/// input, in order, and call [`expire`](Self::expire) at [`deadline`](Self::deadline).
+/// input, in order, and call [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline).
 ///
 /// # The time it states
 ///
@@ -323,7 +323,7 @@ impl MtcReader {
     /// Takes a Quarter Frame that arrived at `at`.
     pub fn quarter_frame(&mut self, frame: QuarterFrame, at: Instant) -> MtcEvents {
         let mut events = MtcEvents::new();
-        events.extend(self.expire(at));
+        events.extend(self.on_timeout(at));
         let number = frame.message_type().get();
         if self.pieces.latest == Some(number) {
             return events;
@@ -357,7 +357,7 @@ impl MtcReader {
     /// Takes a Full Message that arrived at `at`.
     pub fn full_message(&mut self, time: TimeCode, at: Instant) -> MtcEvents {
         let mut events = MtcEvents::new();
-        events.extend(self.expire(at));
+        events.extend(self.on_timeout(at));
         let locate = SourceEvent::Locate {
             position: self.position(frames(time) as f64, time.rate()),
         };
@@ -393,7 +393,7 @@ impl MtcReader {
     /// stopped, and any other says nothing.
     pub fn handshake(&mut self, handshake: Handshake, at: Instant) -> MtcEvents {
         let mut events = MtcEvents::new();
-        events.extend(self.expire(at));
+        events.extend(self.on_timeout(at));
         if handshake.flag == HandshakeFlag::Nak && matches!(self.mode, Mode::Rolling | Mode::Lost) {
             let position = self
                 .heard
@@ -406,9 +406,9 @@ impl MtcReader {
 
     /// Returns [`SourceEvent::Lost`] if a rolling source has been silent until the
     /// [`deadline`](Self::deadline) and `now` has reached it.
-    pub fn expire(&mut self, now: Instant) -> Option<SourceEvent> {
+    pub fn on_timeout(&mut self, now: Instant) -> Option<SourceEvent> {
         let deadline = self.ticks.deadline()?;
-        if !self.ticks.expire(now) {
+        if !self.ticks.on_timeout(now) {
             return None;
         }
         self.pieces = Pieces::default();

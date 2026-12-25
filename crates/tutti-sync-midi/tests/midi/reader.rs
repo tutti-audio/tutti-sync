@@ -311,14 +311,14 @@ fn silence_while_playing_is_a_loss_at_the_deadline() {
     let deadline = Instant::from_micros(last.as_micros() + 100_000);
     assert_eq!(reader.deadline(), Some(deadline));
     assert_eq!(
-        reader.expire(Instant::from_micros(deadline.as_micros() - 1)),
+        reader.on_timeout(Instant::from_micros(deadline.as_micros() - 1)),
         None
     );
     assert_eq!(
-        reader.expire(deadline),
+        reader.on_timeout(deadline),
         Some(SourceEvent::Lost { at: deadline })
     );
-    assert_eq!(reader.expire(deadline), None);
+    assert_eq!(reader.on_timeout(deadline), None);
     assert_eq!(reader.deadline(), None);
 }
 
@@ -327,7 +327,7 @@ fn silence_while_stopped_is_no_loss() {
     let mut reader = ClockReader::new();
     feed(&mut reader, 0..48);
     assert_eq!(reader.deadline(), None);
-    assert_eq!(reader.expire(at(480.0)), None);
+    assert_eq!(reader.on_timeout(at(480.0)), None);
 }
 
 /// The source goes on through a silence of half a second: when its clocks return, the position
@@ -352,7 +352,7 @@ fn the_position_after_a_silence_counts_it() {
 #[test]
 fn a_continue_after_a_silence_starts_the_source_again() {
     let mut reader = playing(48);
-    assert!(reader.expire(at(60.0)).is_some());
+    assert!(reader.on_timeout(at(60.0)).is_some());
     // Its clocks come back first, as from a source that sends them while stopped.
     feed(&mut reader, 96..120);
     let events = reader.read(resume(), at(119.5));

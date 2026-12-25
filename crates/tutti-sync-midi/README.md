@@ -33,7 +33,7 @@ for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] 
     }
 }
 // Once a block, call `follower.step` and give the transport what it returns; and call
-// `reader.expire` at `reader.deadline()`, giving the follower what it returns.
+// `reader.on_timeout` at `reader.deadline()`, giving the follower what it returns.
 ```
 
 ## License

@@ -127,7 +127,7 @@ fn follow(leader: Leader) -> Measured {
             messages.next();
             events.extend(reader.quarter_frame(piece, instant(arrival)));
         }
-        events.extend(reader.expire(instant(time)));
+        events.extend(reader.on_timeout(instant(time)));
         for event in events {
             if let SourceEvent::Timing {
                 reading: Reading::Time {

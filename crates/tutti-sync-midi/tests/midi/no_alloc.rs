@@ -32,7 +32,7 @@ fn reading_messages_does_not_allocate() {
             micros += 20_833;
         }
         micros += 1_000_000;
-        core::hint::black_box(reader.expire(Instant::from_micros(micros)));
+        core::hint::black_box(reader.on_timeout(Instant::from_micros(micros)));
         for message in messages.into_iter().cycle().take(28) {
             micros += 20_833;
             core::hint::black_box(reader.read(message, Instant::from_micros(micros)));
@@ -81,7 +81,7 @@ fn reading_time_code_does_not_allocate() {
                 core::hint::black_box(reader.quarter_frame(piece, now()));
             }
         }
-        core::hint::black_box(reader.expire(Instant::from_micros(10_000_000)));
+        core::hint::black_box(reader.on_timeout(Instant::from_micros(10_000_000)));
         core::hint::black_box((reader.deadline(), reader.time_code(), reader.counts()));
     });
 }

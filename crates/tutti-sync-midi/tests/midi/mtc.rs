@@ -328,8 +328,8 @@ fn a_silence_loses_it_and_a_return_that_went_on_only_reads() {
     let last = cable.time - 0.01;
     // Four periods are 40 ms: the least silence, 50 ms, is longer.
     assert_eq!(cable.reader.deadline(), Some(instant(last + 0.05)));
-    assert_eq!(cable.reader.expire(instant(last + 0.049)), None);
-    let lost = cable.reader.expire(instant(last + 0.05));
+    assert_eq!(cable.reader.on_timeout(instant(last + 0.049)), None);
+    let lost = cable.reader.on_timeout(instant(last + 0.05));
     assert_eq!(
         lost,
         Some(SourceEvent::Lost {

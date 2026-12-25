@@ -252,13 +252,13 @@ fn silence_loses_the_source_on_the_deadline() {
         assert!(silent.abs_diff(silence) <= 2, "{silent} us at {bpm}");
 
         let before = Instant::from_micros(deadline.as_micros() - 1);
-        assert!(!clock.clone().expire(before));
+        assert!(!clock.clone().on_timeout(before));
         assert_eq!(clock.clone().tick(before), TickState::Locked);
         assert_eq!(clock.clone().tick(deadline), TickState::Seeding);
-        assert!(clock.expire(deadline));
+        assert!(clock.on_timeout(deadline));
         assert_eq!(clock.state(), TickState::Seeding);
         assert_eq!(clock.deadline(), None);
-        assert!(!clock.expire(deadline + Duration::from_secs(1)));
+        assert!(!clock.on_timeout(deadline + Duration::from_secs(1)));
     }
 }
 
@@ -267,7 +267,7 @@ fn silence_loses_the_source_on_the_deadline() {
 #[test]
 fn a_source_that_returns_is_counted_on() {
     let mut clock = locked(48);
-    assert!(clock.expire(at(5.0)));
+    assert!(clock.on_timeout(at(5.0)));
     assert_eq!(clock.tick(at(480.0 * PERIOD)), TickState::Seeding);
     assert_eq!(clock.position(at(480.0 * PERIOD)), None);
     assert_eq!(clock.tick(at(481.0 * PERIOD)), TickState::Acquiring);
