@@ -4,6 +4,8 @@
 mod random;
 
 mod leader;
+mod mmc;
+mod mmc_leader;
 mod mtc;
 mod mtc_leader;
 mod no_alloc;

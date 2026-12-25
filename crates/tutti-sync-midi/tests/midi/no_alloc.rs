@@ -2,9 +2,10 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
 use tutti_sync_midi::tutti_midi1::{U7, U14};
 use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+use tutti_sync_midi::tutti_universal_sysex::DeviceId;
 use tutti_sync_midi::tutti_universal_sysex::mtc::{Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
-use tutti_sync_midi::{ClockReader, MtcReader};
+use tutti_sync_midi::{ClockReader, MmcReader, MtcReader};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -83,4 +84,28 @@ fn reading_time_code_does_not_allocate() {
         core::hint::black_box(reader.expire(Instant::from_micros(10_000_000)));
         core::hint::black_box((reader.deadline(), reader.time_code(), reader.counts()));
     });
+}
+
+/// A plain message, a group, a command in error and a segmented string.
+#[test]
+fn reading_machine_control_does_not_allocate() {
+    let mut reader = MmcReader::new(DeviceId::new(1).unwrap(), crate::mtc::labels(1, 0, 0, 0));
+    let commands: [&[u8]; 6] = [
+        &[0x52, 0x03, 0x00, 0x10, 0x01],
+        &[0x44, 0x06, 0x01, 0x61, 0x02, 0x08, 0x14, 0x00, 0x03],
+        &[0x02, 0x44, 0x06, 0x01],
+        &[0x53, 0x05, 0x42, 0x44, 0x06, 0x01, 0x61],
+        &[0x53, 0x05, 0x01, 0x02, 0x08, 0x14, 0x00],
+        &[0x53, 0x04, 0x00, 0x03, 0x01, 0x09],
+    ];
+    let messages = commands.map(|commands| crate::mmc::message(0x7F, commands));
+    let requests = assert_no_alloc(|| {
+        let mut requests = 0;
+        for message in &messages {
+            requests += reader.message(message).count();
+        }
+        core::hint::black_box(reader.ignored());
+        requests
+    });
+    assert_eq!(requests, 7);
 }

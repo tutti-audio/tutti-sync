@@ -717,6 +717,18 @@ impl Follower {
         reply
     }
 
+    /// Returns the app's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
+    /// edits made while following. While following, `transport` publishes another, at the
+    /// source's tempo or speed. Before the follower has published any, it is `transport`'s own.
+    ///
+    /// What an app tells the source of a beat, it works out from this map.
+    #[must_use]
+    pub fn app_tempo_map<'a>(&'a self, transport: &'a Transport) -> &'a TempoMap {
+        self.kept
+            .as_ref()
+            .map_or_else(|| transport.tempo_map(), |kept| &kept.tempo)
+    }
+
     /// Ends following and returns the commands that give the app its tempo map and loop back,
     /// with the edits made while following. The transport rolls on or stays stopped, as it is.
     #[must_use]

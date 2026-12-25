@@ -1,10 +1,12 @@
 use tutti_midi1::system::QuarterFrame;
 use tutti_sync::arrayvec::ArrayVec;
 use tutti_sync::tutti_ump::Instant;
-use tutti_sync::tutti_units::{PlaybackRate, Seconds};
+use tutti_sync::tutti_units::PlaybackRate;
 use tutti_sync::{Position, Reading, SourceEvent, TickCounts, TickSettings, TickState, Ticks};
 use tutti_universal_sysex::mtc::{Labels, QuarterFrameCycle, Rate, TimeCode};
 use tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
+
+use crate::origin::{self, day, frame_seconds, frames, wrap_frames};
 
 /// The Quarter Frames of a cycle, which spans two frames.
 const PIECES: u8 = 8;
@@ -212,12 +214,12 @@ impl Default for Pieces {
 /// - **VITC.** A cycle may advance by one frame or none, and be odd (p. 4). The fit takes the
 ///   mean advance, so the steps do not move the position. A step of none or one in a source
 ///   that otherwise advances by two may also be a small move back, of one or two frames: it is
-///   taken up over the window, and the transport's slip rule covers what is left.
+///   taken up over the window, and the transport's slip rule covers what is left. A VITC
+///   source that does not run at its own speed is read at it for the first eight cycles, so a
+///   transport may move to it once after the start.
 /// - **Standing.** Two cycles with no advance give a [`SourceEvent::Stop`] at the frame they
 ///   state, and an advance starts it again. A transport may have run some four frames past,
 ///   and goes back.
-///   A VITC source that does not run at its own speed is read at it for the first eight
-///   cycles, so a transport may move to it once after the start.
 /// - **Jumps.** A cycle that does not agree with the one before is kept until the next: if
 ///   that agrees with it, the source has moved, and starts again there.
 /// - **Silence.** [`SourceEvent::Lost`] after four periods, or 50 ms if that is longer. A source
@@ -581,7 +583,7 @@ impl MtcReader {
         events.push(SourceEvent::Timing {
             at,
             reading: Reading::Time {
-                time: Some(self.time(frames, rate)),
+                time: Some(origin::time(self.origin, frames, rate)),
                 speed: PlaybackRate::new(self.speed),
             },
             locked: self.ticks.state() == TickState::Locked,
@@ -709,42 +711,8 @@ impl MtcReader {
     }
 
     fn position(&self, frames_from_midnight: f64, rate: Rate) -> Position {
-        Position::Time(self.time(frames_from_midnight, rate))
+        Position::Time(origin::time(self.origin, frames_from_midnight, rate))
     }
-
-    /// The time from the origin to `frames_from_midnight`, at `rate`.
-    fn time(&self, frames_from_midnight: f64, rate: Rate) -> Seconds {
-        let origin = Labels {
-            hours: self.origin.hours.min(23),
-            minutes: self.origin.minutes.min(59),
-            seconds: self.origin.seconds.min(59),
-            frames: self.origin.frames.min(23),
-        };
-        // Every rate has the frames up to 23, so the clamped labels are some time code; the
-        // frames past them are counted on.
-        let beyond = self.origin.frames.saturating_sub(origin.frames);
-        let origin = TimeCode::next_valid(rate, origin)
-            .map_or(0, |origin| frames(origin) + i64::from(beyond));
-        let from_origin = wrap_frames(frames_from_midnight - origin as f64, day(rate));
-        Seconds::new(from_origin * frame_seconds(rate))
-    }
-}
-
-/// The frames from midnight to `time`, counted, so that the labels drop-frame skips are none.
-fn frames(time: TimeCode) -> i64 {
-    i64::try_from(time.timecode().frame_count()).unwrap_or_default()
-}
-
-fn frame_seconds(rate: Rate) -> f64 {
-    zero(rate).timecode().frame_rate().frame_period().get()
-}
-
-fn day(rate: Rate) -> i64 {
-    i64::try_from(zero(rate).timecode().frame_rate().frames_per_day()).unwrap_or_default()
-}
-
-fn zero(rate: Rate) -> TimeCode {
-    TimeCode::from_frame_count(0, rate)
 }
 
 /// `frames` the nearer way round a day of `day` frames.
@@ -752,18 +720,6 @@ fn wrap(frames: i64, day: i64) -> i64 {
     let turned = frames.rem_euclid(day);
     if turned > day / 2 {
         turned - day
-    } else {
-        turned
-    }
-}
-
-fn wrap_frames(frames: f64, day: i64) -> f64 {
-    let day = day as f64;
-    let turned = frames % day;
-    if turned > day / 2.0 {
-        turned - day
-    } else if turned <= -day / 2.0 {
-        turned + day
     } else {
         turned
     }
