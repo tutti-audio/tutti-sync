@@ -186,6 +186,10 @@ struct Source {
 ///   source's ticks alone do not start it again, as many sources send them while stopped: a
 ///   Start or a Continue does. A Stop lost in a silence shorter than the freewheel is not seen.
 ///
+/// A transport that follows is not one to send time code from, since the seconds of the map it
+/// publishes are not those of the app's song: an app that has to pass time code on passes on
+/// what it receives.
+///
 /// The app writes play, stop, seek, tempo and loop through [`intent`](Self::intent) while
 /// following, not to the machine. [`source`](Self::source) does not allocate;
 /// [`step`](Self::step) allocates when it makes a tempo map, and once to keep the app's.
