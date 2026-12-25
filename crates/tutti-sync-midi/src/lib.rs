@@ -34,3 +34,8 @@ pub use mtc::{MtcCounts, MtcEvents, MtcReader};
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+// The repository's README, which no published crate carries: a doctest of this workspace only.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct RepositoryReadmeDoctests;
