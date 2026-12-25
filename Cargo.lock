@@ -107,6 +107,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tutti-midi-derive"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd89f9c61d7c4fd1a2664bb61049892e6f7641f7#bd89f9c61d7c4fd1a2664bb61049892e6f7641f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd89f9c61d7c4fd1a2664bb61049892e6f7641f7#bd89f9c61d7c4fd1a2664bb61049892e6f7641f7"
@@ -152,6 +162,7 @@ dependencies = [
  "assert_no_alloc",
  "tutti-midi1",
  "tutti-sync",
+ "tutti-universal-sysex",
 ]
 
 [[package]]
@@ -211,6 +222,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tutti-universal-sysex"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=bd89f9c61d7c4fd1a2664bb61049892e6f7641f7#bd89f9c61d7c4fd1a2664bb61049892e6f7641f7"
+dependencies = [
+ "bytemuck",
+ "thiserror",
+ "tutti-midi-derive",
+ "tutti-midi-set",
+ "tutti-midi1",
+ "tutti-music",
+ "tutti-ump",
+ "tutti-units",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "a27ef
 tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "a84ad5de96d760e70e3e4e28fb35a820daad839f", version = "0.1.0", default-features = false }
 tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd89f9c61d7c4fd1a2664bb61049892e6f7641f7", version = "0.1.0", default-features = false }
 tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd89f9c61d7c4fd1a2664bb61049892e6f7641f7", version = "0.1.0", default-features = false }
+tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "bd89f9c61d7c4fd1a2664bb61049892e6f7641f7", version = "0.1.0", default-features = false }
 tutti-sync = { path = "crates/tutti-sync", version = "0.1.0", default-features = false }
 # The fixed-capacity list of a step's commands.
 arrayvec = { version = "0.7.6", default-features = false }

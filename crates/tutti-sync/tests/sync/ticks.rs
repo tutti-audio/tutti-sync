@@ -48,6 +48,17 @@ fn a_removed_clock_is_counted_when_the_next_but_one_shows_the_same_shift() {
     assert_on(&clock, 50);
 }
 
+/// Told how many are missing, the next tick is taken at once.
+#[test]
+fn skipped_clocks_are_counted_before_the_next_one() {
+    let mut clock = locked(48);
+    clock.skip(2);
+    assert_eq!(clock.tick(at(50.0 * PERIOD)), TickState::Locked);
+    assert_eq!((clock.counts().missed, clock.counts().outliers), (2, 0));
+    assert_eq!(clock.index(), Some(50));
+    assert_on(&clock, 50);
+}
+
 #[test]
 fn two_clocks_removed_together_are_both_counted() {
     let mut clock = locked(48);

@@ -13,7 +13,7 @@ The crates are under [`crates/`](crates), each with its own README:
 
 - [`tutti-sync`](crates/tutti-sync): the tick follower and the transport follower.
 - [`tutti-sync-midi`](crates/tutti-sync-midi): reads MIDI Clock with its Start, Stop, Continue
-  and Song Position Pointer.
+  and Song Position Pointer, and MIDI Time Code.
 
 It builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics and no std. CI checks it.
 

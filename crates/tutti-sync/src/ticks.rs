@@ -51,6 +51,16 @@ impl TickSettings {
         min_silence: 0.1,
     };
 
+    /// MIDI Time Code Quarter Frames, four to a frame: it locks after sixteen, two groups of
+    /// eight, and is lost after four periods of silence, or 50 ms if that is longer. A period
+    /// is from 4 ms to 20 ms, a speed from about half to twice.
+    pub const MTC: Self = Self {
+        lock_after: 16,
+        min_period: 0.004,
+        max_period: 0.02,
+        min_silence: 0.05,
+    };
+
     fn is_period(&self, seconds: f64) -> bool {
         (self.min_period..=self.max_period).contains(&seconds)
     }
@@ -393,6 +403,17 @@ impl Ticks {
             }
         }
         self.state()
+    }
+
+    /// Counts `periods` ticks that are known not to have arrived, before the
+    /// [`tick`](Self::tick) that follows them, as when each tick carries its number. Without a
+    /// period this does nothing.
+    pub fn skip(&mut self, periods: u32) {
+        if let Seen::Tracking(tracking) = &mut self.seen {
+            tracking.filter.skip(periods);
+            self.count = self.count.saturating_add(u64::from(periods));
+            self.counts.missed = self.counts.missed.saturating_add(u64::from(periods));
+        }
     }
 
     /// Takes a tick whose place on the source's grid is known: the period stays and the phase is

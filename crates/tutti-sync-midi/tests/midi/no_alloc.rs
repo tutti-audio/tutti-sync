@@ -1,8 +1,10 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use tutti_sync_midi::ClockReader;
-use tutti_sync_midi::tutti_midi1::U14;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
+use tutti_sync_midi::tutti_midi1::{U7, U14};
 use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+use tutti_sync_midi::tutti_universal_sysex::mtc::{Rate, TimeCode};
+use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
+use tutti_sync_midi::{ClockReader, MtcReader};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -35,5 +37,50 @@ fn reading_messages_does_not_allocate() {
             core::hint::black_box(reader.read(message, Instant::from_micros(micros)));
         }
         core::hint::black_box((reader.deadline(), reader.counts()));
+    });
+}
+
+/// A lock, a standing source, a move, a Full Message, a NAK, reverse, a loss and a return.
+#[test]
+fn reading_time_code_does_not_allocate() {
+    let mut reader = MtcReader::new(crate::mtc::labels(1, 0, 0, 0));
+    let handshake = Handshake {
+        flag: HandshakeFlag::Nak,
+        packet: U7::new(0).unwrap(),
+    };
+    let pieces = |count: u64| {
+        TimeCode::from_frame_count(count, Rate::Fps25)
+            .quarter_frames()
+            .frames()
+    };
+    assert_no_alloc(|| {
+        let mut micros = 0;
+        let mut now = || {
+            micros += 10_000;
+            Instant::from_micros(micros)
+        };
+        for count in [100, 102, 104, 104, 104, 106, 900, 902] {
+            for piece in pieces(count) {
+                core::hint::black_box(reader.quarter_frame(piece, now()));
+            }
+        }
+        let cue = TimeCode::from_frame_count(2000, Rate::Fps25);
+        core::hint::black_box(reader.full_message(cue, now()));
+        for piece in pieces(2000) {
+            core::hint::black_box(reader.quarter_frame(piece, now()));
+        }
+        core::hint::black_box(reader.handshake(handshake, now()));
+        for count in [300, 298, 296] {
+            for piece in pieces(count).into_iter().rev() {
+                core::hint::black_box(reader.quarter_frame(piece, now()));
+            }
+        }
+        for count in [300, 302, 304] {
+            for piece in pieces(count) {
+                core::hint::black_box(reader.quarter_frame(piece, now()));
+            }
+        }
+        core::hint::black_box(reader.expire(Instant::from_micros(10_000_000)));
+        core::hint::black_box((reader.deadline(), reader.time_code(), reader.counts()));
     });
 }

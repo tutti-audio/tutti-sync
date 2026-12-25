@@ -1,7 +1,12 @@
 # tutti-sync-midi
 
-Reads MIDI Clock, with its Start, Stop, Continue and Song Position Pointer, into the events
-[tutti-sync](https://docs.rs/tutti-sync)'s follower takes.
+Reads what MIDI says of where another machine is into the events
+[tutti-sync](https://docs.rs/tutti-sync)'s follower takes:
+
+- `ClockReader`: MIDI Clock, with its Start, Stop, Continue and Song Position Pointer.
+- `MtcReader`: MIDI Time Code's Quarter Frames and Full Message, and the NAK that says a
+  source has stopped. It measures the speed, follows time code read from VITC and reports
+  reverse.
 
 The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
 message. It is `no_std` and has no `unsafe` code.
