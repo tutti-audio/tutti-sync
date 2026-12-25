@@ -1,7 +1,12 @@
 # tutti-sync
 
-Follows a periodic tick, such as MIDI Timing Clock, from its arrival times: the period, the
-position between two ticks, lock and loss.
+Follows another machine's tempo and position:
+
+- [`Ticks`] follows a periodic tick, such as MIDI Timing Clock, from its arrival times: the
+  period, the position between two ticks, lock and loss.
+- [`Follower`] takes what a reader says of a source and returns the commands that keep a
+  [tutti-timeline](https://github.com/tutti-audio/tutti-timeline) transport with it: start,
+  stop, locate, tempo and a correction of the position.
 
 The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
 message. It is `no_std` and has no `unsafe` code.
@@ -26,6 +31,7 @@ assert!((bpm - 125.0).abs() < 0.1);
 ```
 
 [`Ticks`]: https://docs.rs/tutti-sync/latest/tutti_sync/struct.Ticks.html
+[`Follower`]: https://docs.rs/tutti-sync/latest/tutti_sync/struct.Follower.html
 
 ## License
 

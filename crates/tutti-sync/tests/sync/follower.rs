@@ -1,0 +1,640 @@
+use crate::common::at;
+use crate::rig::{AHEAD, CORRECTION, Rig, Source, bpm};
+use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+use tutti_sync::tutti_timeline::{At, Command, LoopRegion, Playback, StopMode};
+use tutti_sync::tutti_units::{Beat, Frame, Seconds};
+use tutti_sync::{Ask, FollowSettings, Following, Freewheel, Intent, SourceEvent};
+
+const CLOCK: FollowSettings = FollowSettings::MIDI_CLOCK;
+
+/// A follower rolling with a source at `tempo` bpm for two seconds, long enough to be within
+/// reach of it.
+fn rolling(tempo: f64) -> (Rig, Source) {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, tempo);
+    rig.start(&mut source);
+    rig.roll(&source, 1_500);
+    assert_eq!(rig.follower.status().following, Following::Rolling);
+    (rig, source)
+}
+
+fn stopped_beat(rig: &Rig) -> f64 {
+    match rig.machine.transport().playback() {
+        Playback::Stopped { beat } => beat.get(),
+        Playback::Playing { .. } => panic!("the transport rolls"),
+    }
+}
+
+fn region() -> LoopRegion {
+    LoopRegion::new(Beat::new(0.0), Beat::new(4.0)).unwrap()
+}
+
+fn tempo_sent(commands: &[Command]) -> Option<f64> {
+    commands.iter().find_map(|command| match command {
+        Command::Tempo { map, .. } => map.constant_tempo().map(|bpm| bpm.get()),
+        _ => None,
+    })
+}
+
+fn seeks(commands: &[Command]) -> bool {
+    commands.iter().any(|c| matches!(c, Command::Seek { .. }))
+}
+
+#[test]
+fn a_start_plays_from_the_downbeat_at_the_source_tempo() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 100.0);
+    let target = rig.target();
+    let commands = rig.start(&mut source);
+    let at = At::Frame(target);
+    assert_eq!(
+        commands.as_slice(),
+        [
+            Command::Tempo {
+                map: TempoMap::constant(bpm(100.0)),
+                at
+            },
+            Command::Play { at },
+        ]
+    );
+    // Nothing more while they have not taken effect.
+    assert!(rig.follow(&source).is_empty());
+    assert!(rig.follow(&source).is_empty());
+    assert!(rig.playing());
+    assert!(rig.beat_at(target).abs() < 1e-9);
+    assert_eq!(
+        rig.machine.transport().tempo_map().constant_tempo(),
+        Some(bpm(100.0))
+    );
+}
+
+/// The first reading arrives 300 ms after the instant it states: at 100 bpm the source is
+/// 0.57 beats on when the first frame is heard, past the slip limit.
+#[test]
+fn a_start_too_late_to_catch_up_begins_where_the_source_is() {
+    let mut rig = Rig::new(CLOCK);
+    let source = Source::new(rig.time() - 0.3, 100.0);
+    let start = SourceEvent::Start {
+        at: at(source.started),
+        beat: Beat::ZERO,
+    };
+    let reading = rig.reading(&source);
+    let target = rig.target();
+    let commands = rig.step(&[start, reading]);
+    assert!(seeks(&commands));
+    rig.roll(&source, 2);
+    assert!(rig.behind(&source, target).abs() < 1e-4);
+    assert_eq!(rig.follower.status().slips, 0);
+}
+
+#[test]
+fn a_start_while_rolling_moves_at_once_and_counts_no_slip() {
+    let (mut rig, mut source) = rolling(120.0);
+    let jumps = rig
+        .machine
+        .transport()
+        .position_at(Frame::new(rig.now))
+        .jumps;
+    let target = rig.target();
+    let commands = rig.start(&mut source);
+    assert!(seeks(&commands));
+    assert!(!commands.contains(&Command::Play {
+        at: At::Frame(target)
+    }));
+    rig.roll(&source, 4);
+    let after = rig
+        .machine
+        .transport()
+        .position_at(Frame::new(rig.now))
+        .jumps;
+    assert_eq!(after.get(), jumps.get() + 1);
+    assert!(rig.behind(&source, Frame::new(rig.now)).abs() < 1e-4);
+    assert_eq!(rig.follower.status().slips, 0);
+}
+
+/// A source's loop wrap is a Stop, a pointer and a Continue: between two steps it is one move.
+#[test]
+fn a_stop_and_a_start_between_steps_move_without_stopping() {
+    let (mut rig, mut source) = rolling(120.0);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        beat: Some(Beat::new(8.0)),
+    };
+    source.started = rig.time();
+    source.shift = 4.0;
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        beat: Beat::new(4.0),
+    };
+    let reading = rig.reading(&source);
+    let commands = rig.step(&[stop, start, reading]);
+    assert!(seeks(&commands));
+    assert!(!commands.iter().any(|c| matches!(c, Command::Stop { .. })));
+    for _ in 0..4 {
+        rig.follow(&source);
+        assert!(rig.playing());
+    }
+    assert!(rig.behind(&source, Frame::new(rig.now)).abs() < 1e-4);
+}
+
+/// Half a beat off: no move until it has been so for 500 ms of the clock's readings, then one.
+#[test]
+fn past_a_quarter_beat_for_half_a_second_it_moves_once() {
+    let (mut rig, mut source) = rolling(120.0);
+    let jumps = rig
+        .machine
+        .transport()
+        .position_at(Frame::new(rig.now))
+        .jumps;
+    source.shift += 0.5;
+    let from = rig.time();
+    let moved = loop {
+        let time = rig.time();
+        if seeks(&rig.follow(&source)) {
+            break time - from;
+        }
+        assert!(time - from < 1.0);
+    };
+    assert!((0.5..0.52).contains(&moved), "{moved}");
+    rig.roll(&source, 200);
+    assert_eq!(rig.follower.status().slips, 1);
+    let after = rig
+        .machine
+        .transport()
+        .position_at(Frame::new(rig.now))
+        .jumps;
+    assert_eq!(after.get(), jumps.get() + 1);
+    assert!(rig.error().abs() < 1e-3);
+}
+
+/// A slip's seek starts the correction anew: the integral that had taken in a stated tempo
+/// 0.5 % slow is gone, so the tempo given with the seek and the one after are the stated one.
+#[test]
+fn a_slip_seek_drops_the_integral() {
+    let (mut rig, mut source) = rolling(120.0);
+    source.stated = 0.995;
+    rig.roll(&source, 3_000);
+    source.shift += 1.0;
+    let sent = loop {
+        let commands = rig.follow(&source);
+        if seeks(&commands) {
+            break tempo_sent(&commands);
+        }
+    };
+    let stated = 120.0 * 0.995;
+    assert!((sent.unwrap() - stated).abs() < 1e-9, "{sent:?}");
+    // By the next correction 250 ms at the stated tempo have fallen 1.25 ms behind. With the
+    // old integral they would not have.
+    rig.roll(&source, CORRECTION - 1);
+    rig.follow(&source);
+    assert!((rig.error() - 0.00125).abs() < 1e-4, "{}", rig.error());
+}
+
+#[test]
+fn a_stop_drops_the_integral() {
+    let (mut rig, mut source) = rolling(120.0);
+    source.stated = 0.995;
+    rig.roll(&source, 3_000);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        beat: Some(Beat::new(16.0)),
+    };
+    rig.step(&[stop]);
+    for _ in 0..10 {
+        rig.step(&[]);
+    }
+    source.stated = 1.0;
+    assert_fresh_start(&mut rig, &mut source);
+}
+
+#[test]
+fn a_loss_drops_the_integral() {
+    let (mut rig, mut source) = rolling(120.0);
+    source.stated = 0.995;
+    rig.roll(&source, 3_000);
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    let commands = rig.step(&[lost]);
+    // At once, at the source's tempo without the correction.
+    assert_eq!(tempo_sent(&commands), Some(120.0 * 0.995));
+    source.stated = 1.0;
+    rig.roll(&source, 2 * CORRECTION);
+    // With the integral still there the transport would run 0.5 % fast of a tempo now stated
+    // right, and pass the source by 1.25 ms a correction.
+    let commands = loop {
+        let commands = rig.follow(&source);
+        if let Some(sent) = tempo_sent(&commands) {
+            break sent;
+        }
+    };
+    let raise = commands / 120.0 - 1.0;
+    let error = rig.error();
+    assert!((raise - error).abs() < 0.0015, "{raise} for {error}");
+}
+
+/// Starts `source` again and checks the errors against a follower that never followed
+/// anything.
+fn assert_fresh_start(rig: &mut Rig, source: &mut Source) {
+    let beat = stopped_beat(rig);
+    source.shift = beat;
+    rig.start(source);
+    rig.roll(source, CORRECTION - 1);
+    let errors = rig.corrections(source, 16);
+
+    let mut new = Rig::new(CLOCK);
+    let mut plain = Source::new(0.0, source.tempo);
+    new.start(&mut plain);
+    new.roll(&plain, CORRECTION - 1);
+    let expected = new.corrections(&plain, 16);
+    for (k, (error, expected)) in errors.iter().zip(expected).enumerate() {
+        assert!((error - expected).abs() < 1e-4, "{k}: {error} {expected}");
+    }
+}
+
+#[test]
+fn a_stop_pauses_on_the_source_position() {
+    let (mut rig, _) = rolling(120.0);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        beat: Some(Beat::new(16.0)),
+    };
+    let at = At::Frame(rig.target());
+    let commands = rig.step(&[stop]);
+    assert_eq!(
+        commands.as_slice(),
+        [
+            Command::Stop {
+                at,
+                mode: StopMode::Pause
+            },
+            Command::Seek {
+                to: Beat::new(16.0),
+                at
+            }
+        ]
+    );
+    for _ in 0..10 {
+        rig.step(&[]);
+    }
+    assert_eq!(stopped_beat(&rig), 16.0);
+    assert_eq!(rig.follower.status().following, Following::Armed);
+    // Clocks that go on while stopped carry a tempo and no position.
+    let idle = SourceEvent::Timing {
+        at: rig.instant(),
+        beat: None,
+        tempo: Some(bpm(90.0)),
+        locked: true,
+    };
+    rig.step(&[idle]);
+    idle_blocks(&mut rig);
+    assert!(!rig.playing());
+    assert_eq!(
+        rig.machine.transport().tempo_map().constant_tempo(),
+        Some(bpm(90.0))
+    );
+}
+
+/// Thirty blocks with no events.
+fn idle_blocks(rig: &mut Rig) {
+    for _ in 0..30 {
+        rig.step(&[]);
+    }
+}
+
+#[test]
+fn a_stop_before_the_start_has_taken_effect_leaves_it_stopped() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 120.0);
+    rig.start(&mut source);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        beat: Some(Beat::new(0.0)),
+    };
+    rig.step(&[stop]);
+    for _ in 0..10 {
+        rig.step(&[]);
+    }
+    assert_eq!(stopped_beat(&rig), 0.0);
+}
+
+#[test]
+fn a_pointer_moves_a_stopped_transport() {
+    let mut rig = Rig::new(CLOCK);
+    let locate = SourceEvent::Locate {
+        beat: Beat::new(12.0),
+    };
+    let at = At::Frame(rig.target());
+    let commands = rig.step(&[locate]);
+    assert_eq!(
+        commands.as_slice(),
+        [Command::Seek {
+            to: Beat::new(12.0),
+            at
+        }]
+    );
+    for _ in 0..10 {
+        assert!(rig.step(&[]).is_empty());
+    }
+    assert_eq!(stopped_beat(&rig), 12.0);
+}
+
+/// The app has the transport rolling when following begins: a pointer leaves it alone.
+#[test]
+fn a_pointer_leaves_a_rolling_app_alone() {
+    let mut rig = Rig::new(CLOCK);
+    rig.give(&[Command::Play { at: At::NextBlock }]);
+    rig.render();
+    let locate = SourceEvent::Locate {
+        beat: Beat::new(12.0),
+    };
+    assert!(rig.step(&[locate]).is_empty());
+    for _ in 0..10 {
+        assert!(rig.step(&[]).is_empty());
+    }
+    assert!(rig.playing());
+}
+
+#[test]
+fn a_reading_of_a_rolling_source_joins_it() {
+    let mut rig = Rig::new(CLOCK);
+    let source = Source::new(rig.time() - 30.0, 120.0);
+    let commands = rig.follow(&source);
+    assert!(seeks(&commands));
+    rig.roll(&source, 3);
+    assert!(rig.playing());
+    assert!(rig.behind(&source, Frame::new(rig.now)).abs() < 1e-4);
+}
+
+/// A message stamped 10 ms after it was sent: the source is 10 ms further on than the stamp
+/// says.
+#[test]
+fn the_offset_is_added_to_the_age_of_a_reading() {
+    let mut rig = Rig::new(FollowSettings {
+        offset: Seconds::new(0.010),
+        ..CLOCK
+    });
+    let source = Source::new(rig.time() - 30.0, 120.0);
+    rig.follow(&source);
+    rig.roll(&source, 3);
+    let behind = rig.behind(&source, Frame::new(rig.now));
+    assert!((behind + 0.010).abs() < 1e-4, "{behind}");
+}
+
+#[test]
+fn a_command_that_did_not_stand_is_given_again() {
+    let (mut rig, source) = rolling(120.0);
+    rig.give(&[Command::Stop {
+        at: At::NextBlock,
+        mode: StopMode::Pause,
+    }]);
+    rig.render();
+    assert!(!rig.playing());
+    let commands = rig.follow(&source);
+    assert!(seeks(&commands));
+    rig.roll(&source, 4);
+    assert!(rig.playing());
+    assert!(rig.behind(&source, Frame::new(rig.now)).abs() < 1e-4);
+}
+
+/// One second from the loss, by the instant the frame is heard, the transport stops. Ticks
+/// afterwards do not start it: a Start does.
+#[test]
+fn a_freewheel_ends_in_a_stop_that_only_a_start_leaves() {
+    let (mut rig, mut source) = rolling(120.0);
+    let lost_at = rig.time();
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[lost]);
+    assert_eq!(
+        rig.follower.status().following,
+        Following::Freewheeling { since: at(lost_at) }
+    );
+    assert_eq!(rig.follower.deadline(), Some(at(lost_at + 1.0)));
+    let stopped_after = loop {
+        let heard = rig.time() + AHEAD;
+        let commands = rig.step(&[]);
+        if commands.iter().any(|c| matches!(c, Command::Stop { .. })) {
+            break heard - lost_at;
+        }
+        assert!(heard - lost_at < 1.1);
+        assert!(rig.playing());
+    };
+    assert!((1.0..1.011).contains(&stopped_after), "{stopped_after}");
+    assert_eq!(rig.follower.deadline(), None);
+    rig.roll(&source, 100);
+    assert!(!rig.playing());
+    source.shift = 0.0;
+    rig.start(&mut source);
+    rig.roll(&source, 4);
+    assert!(rig.playing());
+}
+
+#[test]
+fn an_unlimited_freewheel_never_stops() {
+    let mut rig = Rig::new(FollowSettings {
+        freewheel: Freewheel::Unlimited,
+        ..CLOCK
+    });
+    let mut source = Source::new(0.0, 120.0);
+    rig.start(&mut source);
+    rig.roll(&source, 100);
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[lost]);
+    assert_eq!(rig.follower.deadline(), None);
+    for _ in 0..1_000 {
+        rig.step(&[]);
+    }
+    assert!(rig.playing());
+}
+
+/// Back inside the freewheel a beat off: nothing moves until the source is locked again, then
+/// the slip rule does.
+#[test]
+fn a_source_that_returns_is_not_moved_to_until_it_is_locked() {
+    let (mut rig, mut source) = rolling(120.0);
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[lost]);
+    for _ in 0..20 {
+        rig.step(&[]);
+    }
+    source.shift += 1.0;
+    for _ in 0..100 {
+        let mut reading = rig.reading(&source);
+        if let SourceEvent::Timing { locked, .. } = &mut reading {
+            *locked = false;
+        }
+        assert!(!seeks(&rig.step(&[reading])));
+        assert_eq!(rig.follower.status().following, Following::Rolling);
+    }
+    let moved = (0..100).any(|_| seeks(&rig.follow(&source)));
+    assert!(moved);
+}
+
+#[test]
+fn the_users_stop_disarms_until_play() {
+    let (mut rig, mut source) = rolling(120.0);
+    let reply = rig
+        .follower
+        .intent(Intent::Stop, rig.machine.transport(), Frame::new(rig.now));
+    assert_eq!(reply.ask, Some(Ask::Stop));
+    assert_eq!(
+        reply.commands.as_slice(),
+        [Command::Stop {
+            at: At::NextBlock,
+            mode: StopMode::Pause
+        }]
+    );
+    rig.give(&reply.commands);
+    rig.roll(&source, 10);
+    source.shift = 0.0;
+    rig.start(&mut source);
+    rig.roll(&source, 10);
+    assert!(!rig.playing());
+    assert_eq!(rig.follower.status().following, Following::Disarmed);
+
+    let reply = rig
+        .follower
+        .intent(Intent::Play, rig.machine.transport(), Frame::new(rig.now));
+    // The source rolls already: there is nothing to ask of it.
+    assert_eq!(reply, Default::default());
+    rig.roll(&source, 10);
+    assert!(rig.playing());
+    assert!(rig.behind(&source, Frame::new(rig.now)).abs() < 1e-3);
+}
+
+#[test]
+fn the_users_stop_before_the_start_has_taken_effect_comes_after_it() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 120.0);
+    let target = rig.target();
+    rig.start(&mut source);
+    let reply = rig
+        .follower
+        .intent(Intent::Stop, rig.machine.transport(), Frame::new(rig.now));
+    rig.give(&reply.commands);
+    assert_eq!(
+        reply.commands.as_slice(),
+        [Command::Stop {
+            at: At::Frame(target),
+            mode: StopMode::Pause
+        }]
+    );
+    rig.roll(&source, 10);
+    assert!(!rig.playing());
+}
+
+#[test]
+fn play_and_seek_ask_the_source() {
+    let mut rig = Rig::new(CLOCK);
+    let transport = rig.machine.transport().clone();
+    let now = Frame::new(rig.now);
+    let play = rig.follower.intent(Intent::Play, &transport, now);
+    assert_eq!(play.ask, Some(Ask::Play));
+    assert!(play.commands.is_empty());
+    let seek = rig
+        .follower
+        .intent(Intent::Seek(Beat::new(8.0)), &transport, now);
+    assert_eq!(seek.ask, Some(Ask::Locate(Beat::new(8.0))));
+    assert!(seek.commands.is_empty());
+}
+
+/// The loop is off once the source owns the position, not before; the app's edits to tempo and
+/// loop are not heard, and come back with its maps.
+#[test]
+fn the_apps_tempo_and_loop_come_back_on_unfollow() {
+    let mut rig = Rig::looped(CLOCK, Some(region()));
+    let idle = SourceEvent::Timing {
+        at: rig.instant(),
+        beat: None,
+        tempo: Some(bpm(90.0)),
+        locked: true,
+    };
+    let commands = rig.step(&[idle]);
+    assert_eq!(tempo_sent(&commands), Some(90.0));
+    assert!(!commands.iter().any(|c| matches!(c, Command::Loop { .. })));
+    idle_blocks(&mut rig);
+    assert_eq!(rig.machine.transport().loop_region(), Some(region()));
+
+    let mut source = Source::new(0.0, 90.0);
+    let commands = rig.start(&mut source);
+    assert!(matches!(commands[0], Command::Loop { region: None, .. }));
+    rig.roll(&source, 10);
+    assert_eq!(rig.machine.transport().loop_region(), None);
+
+    let edited = LoopRegion::new(Beat::new(4.0), Beat::new(8.0)).unwrap();
+    for intent in [
+        Intent::Tempo(TempoMap::constant(bpm(77.0))),
+        Intent::Loop(Some(edited)),
+    ] {
+        let reply = rig
+            .follower
+            .intent(intent, rig.machine.transport(), Frame::new(rig.now));
+        assert_eq!(reply, Default::default());
+    }
+    rig.roll(&source, 100);
+    // The source's 90 bpm, within the 2 % of the correction.
+    let heard = rig
+        .machine
+        .transport()
+        .tempo_map()
+        .constant_tempo()
+        .unwrap()
+        .get();
+    assert!((heard - 90.0).abs() <= 1.8 + 1e-9, "{heard}");
+
+    let commands = rig.follower.clone().unfollow();
+    rig.give(&commands);
+    rig.render();
+    assert_eq!(
+        rig.machine.transport().tempo_map().constant_tempo(),
+        Some(bpm(77.0))
+    );
+    assert_eq!(rig.machine.transport().loop_region(), Some(edited));
+}
+
+/// Unfollowing while a start is pending: the restored map must not be undone by the tempo
+/// still queued for a later frame.
+#[test]
+fn unfollow_comes_after_what_is_already_queued() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 90.0);
+    rig.start(&mut source);
+    let commands = rig.follower.clone().unfollow();
+    rig.give(&commands);
+    for _ in 0..5 {
+        rig.render();
+    }
+    assert_eq!(
+        rig.machine.transport().tempo_map().constant_tempo(),
+        Some(bpm(120.0))
+    );
+    assert_eq!(rig.machine.late_commands(), 0);
+}
+
+/// While unlocked a tempo is sent at once, but never before the one ahead has taken effect:
+/// that is on the second block after the step that gave it.
+#[test]
+fn nothing_is_corrected_while_a_command_has_not_taken_effect() {
+    let (mut rig, mut source) = rolling(120.0);
+    let given: Vec<bool> = (0..12)
+        .map(|step| {
+            source.stated = 1.0 + 0.001 * f64::from(step + 1);
+            let mut reading = rig.reading(&source);
+            if let SourceEvent::Timing { locked, .. } = &mut reading {
+                *locked = false;
+            }
+            !rig.step(&[reading]).is_empty()
+        })
+        .collect();
+    assert_eq!(given, [true, false, false].repeat(4));
+}
+
+#[test]
+fn the_error_stays_readable_between_comparisons() {
+    let (mut rig, mut source) = rolling(120.0);
+    source.shift += 0.02;
+    for _ in 0..60 {
+        rig.follow(&source);
+        // 10 ms off, at most: a reading, not a gap, on every step.
+        let error = rig.error();
+        assert!((0.0..0.0101).contains(&error), "{error}");
+    }
+}
