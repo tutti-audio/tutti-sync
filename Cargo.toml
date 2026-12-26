@@ -12,15 +12,15 @@ repository = "https://github.com/tutti-audio/tutti-sync"
 [workspace.dependencies]
 # The sibling repositories are git dependencies, pinned by revision, until they are on
 # crates.io. The crates of one repository share one revision.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3f0f0cfad612f5e1db09e4df6fa074211cdaccb1", version = "0.1.0", default-features = false }
-tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "40fdd9c1cf61876e7f61b60345c8d7ab1682841f", version = "0.1.0", default-features = false }
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "51bef838cce5f133fb414802975c670006044b5d", version = "0.1.0", default-features = false }
-tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "51bef838cce5f133fb414802975c670006044b5d", version = "0.1.0", default-features = false }
-tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "51bef838cce5f133fb414802975c670006044b5d", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0", default-features = false }
+tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "01dd3d3aa06496e620f015b388907f9533997da6", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "d6119cf191ae0a56c231fbc5d53cfbbc54246f5c", version = "0.1.0", default-features = false }
+tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "d6119cf191ae0a56c231fbc5d53cfbbc54246f5c", version = "0.1.0", default-features = false }
+tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "d6119cf191ae0a56c231fbc5d53cfbbc54246f5c", version = "0.1.0", default-features = false }
 tutti-sync = { path = "crates/tutti-sync", version = "0.1.0", default-features = false }
 # For tests only: the node that sends MIDI Time Code, and the rig it runs in.
-tutti-nodes-midi = { git = "https://github.com/tutti-audio/tutti-nodes", rev = "812f49eda44538687764d3b40e53f153b2cb5939" }
-tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", rev = "ae1ee813348b1d41a6a3a3cc9df9932fc9bbf37a" }
+tutti-nodes-midi = { git = "https://github.com/tutti-audio/tutti-nodes", rev = "4a2f72a14c0ab0184a44bbc58905db9c8b1c4fa6" }
+tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", rev = "31efaabe0594c09961897646f4a9e6f966adb88a" }
 # The fixed-capacity list of a step's commands.
 arrayvec = { version = "0.7.6", default-features = false }
 
