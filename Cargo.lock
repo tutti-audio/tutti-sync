@@ -446,7 +446,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-interpolation"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=673c139b126698375227fd033d207f1cf37760c2#673c139b126698375227fd033d207f1cf37760c2"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=619fb36814a7db73c835db5a59451022f4d164bc#619fb36814a7db73c835db5a59451022f4d164bc"
 dependencies = [
  "thiserror",
  "tutti-buffers",
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-window"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=673c139b126698375227fd033d207f1cf37760c2#673c139b126698375227fd033d207f1cf37760c2"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=619fb36814a7db73c835db5a59451022f4d164bc#619fb36814a7db73c835db5a59451022f4d164bc"
 dependencies = [
  "tutti-units",
 ]
@@ -528,7 +528,7 @@ dependencies = [
 [[package]]
 name = "tutti-midi-effects"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=1ce09c39b24c7e93871d16690395da322fbd0bc0#1ce09c39b24c7e93871d16690395da322fbd0bc0"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=55d4a54fe232dd957f8c066c914187ef6888b04e#55d4a54fe232dd957f8c066c914187ef6888b04e"
 dependencies = [
  "tutti-general-midi",
  "tutti-midi-file",
@@ -590,7 +590,7 @@ dependencies = [
 [[package]]
 name = "tutti-nodes-control"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=1ce09c39b24c7e93871d16690395da322fbd0bc0#1ce09c39b24c7e93871d16690395da322fbd0bc0"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=55d4a54fe232dd957f8c066c914187ef6888b04e#55d4a54fe232dd957f8c066c914187ef6888b04e"
 dependencies = [
  "arc-lend",
  "thiserror",
@@ -608,7 +608,7 @@ dependencies = [
 [[package]]
 name = "tutti-nodes-midi"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=1ce09c39b24c7e93871d16690395da322fbd0bc0#1ce09c39b24c7e93871d16690395da322fbd0bc0"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=55d4a54fe232dd957f8c066c914187ef6888b04e#55d4a54fe232dd957f8c066c914187ef6888b04e"
 dependencies = [
  "arc-lend",
  "tutti-buffers",
