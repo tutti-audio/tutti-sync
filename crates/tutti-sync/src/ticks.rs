@@ -27,8 +27,11 @@ const fn bandwidth(hz: f64) -> PositiveHz {
     }
 }
 
-/// What [`Ticks`] follows: the periods a source can have, how long it takes to lock and how
-/// long a silence it may keep.
+/// What [`Ticks`] follows: which spacings of ticks to accept, when to lock and when to give up.
+///
+/// Use [`MIDI_CLOCK`](Self::MIDI_CLOCK) or [`MTC`](Self::MTC).
+///
+/// See [`Ticks`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickSettings {
     /// The ticks in a row, each within a quarter period of its prediction, that lock.
@@ -67,6 +70,8 @@ impl TickSettings {
 }
 
 /// How far [`Ticks`] has come with its source.
+///
+/// See [`Ticks::tick`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TickState {
     /// No period yet: there is no position.
@@ -81,7 +86,9 @@ pub enum TickState {
     Relocking,
 }
 
-/// What [`Ticks`] has counted since it was made.
+/// What [`Ticks`] has counted since it was made: ticks that were lost or came at the wrong time.
+///
+/// See [`Ticks::skip`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TickCounts {
     /// Ticks that never arrived and were counted into the position.
@@ -236,49 +243,28 @@ enum Seen {
     },
 }
 
-/// A periodic tick followed from its arrival times: a delay-locked loop, a count of ticks and
-/// the rules for lock, a change of tempo, a missed or stray tick and silence.
+/// Follows a tick from the times it arrives: how fast it goes, and where it is.
 ///
-/// The loop is the second-order one of F. Adriaensen, "Using a DLL to filter time", sections 3
-/// and 4. Its angular step `2πBT`, `B` the bandwidth and `T` the period, is limited to 0.5:
-/// past `√2` the loop is unstable, and its damping falls away from the designed one well
-/// before.
+/// A *tick* is a message sent again and again at an even pace, such as the MIDI Timing Clock. The
+/// times at which the ticks arrive are uneven. This type smooths them, counts the ticks, says when
+/// it is *locked* (steady enough to trust) and notices when the ticks stop.
 ///
-/// - The first two ticks a period apart seed a 2 Hz loop, which predicts from then on. Over
-///   its first ticks it is a least-squares line through all of them, so no single interval is
-///   left in the period; a loop started again begins so anew.
-/// - [`TickState::Locked`] after [`TickSettings`]' count of ticks in a row within a quarter
-///   period of their predictions; the loop narrows to 0.5 Hz.
-/// - Four residuals in a row of one sign, each past twice the running deviation (taken as at
-///   least 0.5 ms), widen it to 2 Hz until it locks again. The deviation is that of the
-///   jitter, measured from the difference of each residual and the one before, so a lag does
-///   not raise it. Jitter alone widens the loop about once in a million ticks.
-/// - A tick half a period or more from its prediction is not given to the loop. If the next one
-///   is off by the same, and that is a whole number of periods (each to a quarter of one),
-///   those periods were missed ticks and are counted; if it is on the old prediction, the odd one was late. Three
-///   in a row that fit neither start the loop again from the last two.
-/// - A silence of four periods or the settings' least, whichever is longer, loses the source:
-///   [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline).
-/// - The source that returns is taken up with the period it had, under the wide loop, from the
-///   first tick spaced from the one before; the silence is counted as ticks of that period.
-///   That count is right if the source went on at its tempo, and an estimate otherwise.
-///
-/// Every call takes constant time and none allocates. The arrivals are those of one input, so
-/// they do not go back.
+/// To move a transport along with a source, use a [`Follower`](crate::Follower) instead.
 ///
 /// # Examples
+///
+/// A MIDI Clock at 125 bpm, a tick every 20 ms, which then stops:
 ///
 /// ```
 /// use tutti_sync::{TickSettings, TickState, Ticks};
 /// use tutti_sync::tutti_ump::Instant;
 ///
-/// // MIDI clock at 125 bpm: a clock every 20 ms.
 /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
 /// for n in 0..48 {
 ///     clock.tick(Instant::from_micros(n * 20_000));
 /// }
 /// assert_eq!(clock.state(), TickState::Locked);
-/// assert_eq!(clock.index(), Some(47));
+/// assert_eq!(clock.index(), Some(47)); // the first tick is 0
 /// assert!((clock.position(Instant::from_micros(950_000)).unwrap() - 47.5).abs() < 1e-6);
 ///
 /// let lost_at = clock.deadline().unwrap();
@@ -286,6 +272,41 @@ enum Seen {
 /// assert!(clock.on_timeout(lost_at));
 /// assert_eq!(clock.state(), TickState::Seeding);
 /// ```
+///
+/// # Lock, missed ticks and silence
+///
+/// - The first two ticks that are a period apart give the first period.
+/// - It locks ([`TickState::Locked`]) after [`TickSettings`]' count of ticks in a row, each within
+///   a quarter period of when it was expected.
+/// - When four ticks in a row are early, or four late, by more than twice the usual jitter, the
+///   tempo has changed. The smoothing widens to 2 Hz, to follow more quickly, until it locks
+///   again.
+/// - A tick half a period or more from when it was expected is not used. If the next one is off
+///   by the same, and that is a whole number of periods (each to a quarter of one), those ticks
+///   were missed, and are counted. If the next is on time, the odd one was late.
+/// - Three such ticks in a row that fit neither start it again from the last two.
+/// - A silence of four periods, or the settings' least, whichever is longer, loses the source.
+///   [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline) says so.
+/// - A source that returns is taken up with the period it had, from the first tick spaced from the
+///   one before, and followed quickly until it locks. The silence is counted as ticks of that
+///   period, which is right if the source went on at its tempo, and an estimate otherwise.
+///
+/// Every call takes constant time and none allocates. The arrival times are those of one input, so
+/// they do not go back.
+///
+/// # Algorithm
+///
+/// The smoothing is the second-order delay-locked loop of F. Adriaensen, "Using a DLL to filter
+/// time", sections 3 and 4. It starts 2 Hz wide and narrows to 0.5 Hz on lock. Over its first ticks
+/// it is a least-squares line through all of them, so no single interval is left in the period.
+/// When it is started again, it begins in the same way.
+///
+/// Its angular step `2πBT`, `B` the bandwidth and `T` the period, is limited to 0.5: past `√2` the
+/// loop is unstable, and its damping falls away from the designed one well before.
+///
+/// The usual jitter is at least 0.5 ms. It is measured from the difference of each tick's lateness
+/// and the one before, so a steady lag does not raise it. Jitter alone widens the loop about once
+/// in a million ticks.
 #[derive(Clone, Debug)]
 pub struct Ticks {
     settings: TickSettings,
@@ -297,6 +318,8 @@ pub struct Ticks {
 
 impl Ticks {
     /// Creates a follower of ticks as `settings` describe them.
+    ///
+    /// See [`Ticks`] for an example.
     #[must_use]
     pub fn new(settings: TickSettings) -> Self {
         Self {
@@ -307,10 +330,28 @@ impl Ticks {
         }
     }
 
-    /// Takes a tick that arrived at `at`.
+    /// Takes a tick that arrived at `at`, and returns the state after it.
     ///
-    /// One that arrives at or after the [`deadline`](Self::deadline) is the first after a loss,
-    /// as if [`on_timeout`](Self::on_timeout) had been called: call that first to learn of it.
+    /// A tick that arrives at or after the [`deadline`](Self::deadline) is the first after a loss,
+    /// as if [`on_timeout`](Self::on_timeout) had been called. Call that first to learn of it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_sync::{TickSettings, TickState, Ticks};
+    /// use tutti_sync::tutti_ump::Instant;
+    ///
+    /// let tick = |n: u64| Instant::from_micros(n * 20_000);
+    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// // One tick says nothing about the pace.
+    /// assert_eq!(clock.tick(tick(0)), TickState::Seeding);
+    /// assert_eq!(clock.tick(tick(1)), TickState::Acquiring);
+    /// // MIDI Clock locks after a quarter note.
+    /// for n in 2..48 {
+    ///     clock.tick(tick(n));
+    /// }
+    /// assert_eq!(clock.state(), TickState::Locked);
+    /// ```
     pub fn tick(&mut self, at: Instant) -> TickState {
         self.on_timeout(at);
         let before = self.count;
@@ -407,9 +448,29 @@ impl Ticks {
         self.state()
     }
 
-    /// Counts `periods` ticks that are known not to have arrived, before the
-    /// [`tick`](Self::tick) that follows them, as when each tick carries its number. Without a
-    /// period this does nothing.
+    /// Counts `periods` ticks that are known not to have arrived.
+    ///
+    /// Call it before the [`tick`](Self::tick) that follows them, when each tick carries its
+    /// number. Without a period this does nothing.
+    ///
+    /// # Examples
+    ///
+    /// Two ticks are lost on the way:
+    ///
+    /// ```
+    /// use tutti_sync::{TickSettings, Ticks};
+    /// use tutti_sync::tutti_ump::Instant;
+    ///
+    /// let tick = |n: u64| Instant::from_micros(n * 20_000);
+    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// for n in 0..48 {
+    ///     clock.tick(tick(n));
+    /// }
+    /// clock.skip(2); // ticks 48 and 49
+    /// clock.tick(tick(50));
+    /// assert_eq!(clock.index(), Some(50));
+    /// assert_eq!(clock.counts().missed, 2);
+    /// ```
     pub fn skip(&mut self, periods: u32) {
         if let Seen::Tracking(tracking) = &mut self.seen {
             tracking.filter.skip(periods);
@@ -418,12 +479,32 @@ impl Ticks {
         }
     }
 
-    /// Takes a tick whose place on the source's grid is known: the period stays and the phase is
-    /// this arrival's, under the wide loop until it locks again. The first Timing Clock after a
-    /// MIDI Start is one, since a source may set its phase anew there.
+    /// Takes a tick from a source that may have moved its ticks: the period stays, and the timing
+    /// starts from this arrival.
     ///
-    /// The period is the one from before even after a silence. Without one this is a
+    /// The first Timing Clock after a MIDI Start is one, since a source may set its timing anew
+    /// there. It follows quickly until it locks again.
+    ///
+    /// The period is the one from before, even after a silence. Without one this is a
     /// [`tick`](Self::tick).
+    ///
+    /// # Examples
+    ///
+    /// The source restarts 7 ms off its old pace:
+    ///
+    /// ```
+    /// use tutti_sync::{TickSettings, TickState, Ticks};
+    /// use tutti_sync::tutti_ump::Instant;
+    ///
+    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// for n in 0..48 {
+    ///     clock.tick(Instant::from_micros(n * 20_000));
+    /// }
+    /// let restart = Instant::from_micros(48 * 20_000 + 7_000);
+    /// assert_eq!(clock.anchor(restart), TickState::Acquiring);
+    /// assert!((clock.position(restart).unwrap() - 48.0).abs() < 1e-6);
+    /// assert!((clock.period().unwrap().get() - 0.02).abs() < 1e-9);
+    /// ```
     pub fn anchor(&mut self, at: Instant) -> TickState {
         self.on_timeout(at);
         match &mut self.seen {
@@ -437,8 +518,12 @@ impl Ticks {
         self.state()
     }
 
-    /// Loses the source if `now` has reached the [`deadline`](Self::deadline), and says
-    /// whether it did. The period and the count are kept for its return.
+    /// Loses the source if `now` has reached the [`deadline`](Self::deadline), and returns whether
+    /// it did.
+    ///
+    /// The period and the count are kept for its return.
+    ///
+    /// See [`Ticks`] for an example.
     pub fn on_timeout(&mut self, now: Instant) -> bool {
         let Seen::Tracking(tracking) = &self.seen else {
             return false;
@@ -489,9 +574,12 @@ impl Ticks {
         self.count.checked_sub(1)
     }
 
-    /// Returns where the source is at `at`, in ticks: [`index`](Self::index) on the latest
-    /// tick's filtered time and one more on the next one's predicted time, linear in between
-    /// and past it. `None` while there is no period.
+    /// Returns where the source is at `at`, in ticks, or `None` while there is no period.
+    ///
+    /// It is [`index`](Self::index) on the latest tick's smoothed time and one more on the next
+    /// one's expected time, linear in between and past it.
+    ///
+    /// See [`Ticks`] for an example.
     #[must_use]
     pub fn position(&self, at: Instant) -> Option<f64> {
         let Seen::Tracking(tracking) = &self.seen else {

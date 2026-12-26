@@ -17,13 +17,19 @@ const SLIP_SECONDS: f64 = 0.5;
 const TEMPO_STEP: f64 = 0.01;
 
 /// The commands of one call, in the order to give them to the
-/// [`Machine`](tutti_timeline::Machine).
+/// [`Machine`](tutti_timeline::Machine), which runs the transport.
 pub type Commands = ArrayVec<Command, 4>;
 
-/// One reading of the audio clock against the input's: the frame `frame` is heard at `at`.
+/// When one frame of your audio output is heard, on the clock of the input.
 ///
-/// The caller takes it from its block clock and its output's latency, smoothed: the follower
-/// does not filter it, so it should be good to about a millisecond.
+/// A *frame* is one sample for each channel. The follower needs one such pair to line up the two
+/// clocks: the frame `frame` is heard at `at`.
+///
+/// Take it from your block clock and your output's latency (the time sound takes to reach the
+/// speakers), and smooth it. The follower does not filter it, so it should be good to about a
+/// millisecond.
+///
+/// See [`Follower`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Heard {
     /// A frame of the graph's output.
@@ -32,22 +38,51 @@ pub struct Heard {
     pub at: Instant,
 }
 
-/// What the transport does when a rolling source goes silent.
+/// What the transport does when a source that was playing goes silent.
+///
+/// *Freewheeling* is rolling on without the source, as a wheel does with nothing driving it.
+///
+/// # Examples
+///
+/// Waiting half a second for a cable that may come loose:
+///
+/// ```
+/// use tutti_sync::{FollowSettings, Freewheel};
+/// use tutti_sync::tutti_units::Seconds;
+///
+/// let mut settings = FollowSettings::MIDI_CLOCK;
+/// settings.freewheel = Freewheel::For(Seconds::new(0.5));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Freewheel {
-    /// Roll on at the source's last tempo or speed for this long, then stop and wait for the source to
-    /// start again.
+    /// Roll on at the source's last tempo or speed for this long, then stop and wait for the source
+    /// to start again.
     For(Seconds),
     /// Roll on until the source returns or says to stop.
     Unlimited,
 }
 
-/// How a [`Follower`] follows.
+/// How a [`Follower`] follows: the input's delay, and what it does when the source goes silent.
+///
+/// Start from [`MIDI_CLOCK`](Self::MIDI_CLOCK) or [`TIME_CODE`](Self::TIME_CODE) and change the
+/// fields you need.
+///
+/// # Examples
+///
+/// An input that stamps each message 2 ms after it was sent:
+///
+/// ```
+/// use tutti_sync::FollowSettings;
+/// use tutti_sync::tutti_units::Seconds;
+///
+/// let mut settings = FollowSettings::TIME_CODE;
+/// settings.offset = Seconds::new(0.002);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FollowSettings {
-    /// How long before its stamp a message was sent: the input's fixed delay.
+    /// How long before its time stamp a message was sent: the input's fixed delay.
     pub offset: Seconds,
     /// What a silent source means.
     pub freewheel: Freewheel,
@@ -70,6 +105,11 @@ impl FollowSettings {
 }
 
 /// What the user asks of an app that is following.
+///
+/// While an app follows, its play, stop, seek, tempo and loop controls go to
+/// [`Follower::intent`], not to the transport.
+///
+/// See [`Follower::intent`] for an example.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
     /// Play: arms again after [`Stop`](Self::Stop). The transport starts with the source.
@@ -78,16 +118,22 @@ pub enum Intent {
     Stop,
     /// Move to a beat. The source is what moves: see [`Ask::Locate`].
     Seek(Beat),
-    /// Change the tempo map, which [`Follower::unfollow`] gives back. With a source that
-    /// states beats it is not heard while following, since the source sets the tempo, so an
-    /// app can show its tempo control as inactive. With one that states a time it is heard at
-    /// once: the map is what says which beat that time is.
+    /// Change the tempo map (the tempo at each beat of the song), which [`Follower::unfollow`]
+    /// gives back.
+    ///
+    /// With a source that states beats the change is not heard while following, since the source
+    /// sets the tempo. So an app can show its tempo control as inactive.
+    ///
+    /// With a source that states a time it is heard at once: the map is what says which beat that
+    /// time is.
     Tempo(TempoMap),
     /// Change the loop. It is kept and not heard, as the tempo map is.
     Loop(Option<LoopRegion>),
 }
 
-/// What an app that controls the source, as by MIDI Machine Control, should now send it.
+/// What an app that can control the source, as by MIDI Machine Control, should now send it.
+///
+/// See [`Follower::intent`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     /// Play.
@@ -98,7 +144,9 @@ pub enum Ask {
     Locate(Beat),
 }
 
-/// What [`Follower::intent`] answers.
+/// What [`Follower::intent`] answers: commands for the transport, and a message for the source.
+///
+/// See [`Follower::intent`] for an example.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     /// The commands for the machine.
@@ -107,7 +155,9 @@ pub struct Reply {
     pub ask: Option<Ask>,
 }
 
-/// Where the follower is with its source.
+/// Where the follower is with its source: waiting, rolling, freewheeling or stopped by the user.
+///
+/// See [`Follower::status`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Following {
     /// The transport starts when the source does.
@@ -124,17 +174,19 @@ pub enum Following {
     Disarmed,
 }
 
-/// A reading of a [`Follower`].
+/// A reading of a [`Follower`], for a display.
+///
+/// See [`Follower::status`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Status {
     /// Where it is with its source.
     pub following: Following,
-    /// How far the source was ahead of the transport when they were last compared, in seconds
-    /// at the source's pace; `None` unless rolling, and from a move until the next comparison.
+    /// How far the source was ahead of the transport when they were last compared, in seconds at
+    /// the source's pace. It is `None` unless rolling, and from a move until the next comparison.
     ///
-    /// It is what the readings say. A source that misstates its speed is read on at that
-    /// speed from its latest reading, so the transport keeps an offset from it that this does
-    /// not show: the misstatement times the age of a reading, 0.4 ms for 1 % over 40 ms.
+    /// It is what the readings say. A source that misstates its speed is read on at that speed from
+    /// its latest reading, so the transport keeps an offset from it that this does not show. The
+    /// offset is the misstatement times the age of a reading: 0.4 ms for 1 % over 40 ms.
     pub error: Option<Seconds>,
     /// The tempo of a source that states beats, if it has given one.
     pub tempo: Option<Bpm>,
@@ -178,59 +230,22 @@ struct Source {
     finding: bool,
 }
 
-/// Makes the commands that keep a transport with a source.
+/// Keeps a transport in time with a source.
 ///
-/// It reads a [`Transport`] snapshot and returns [`Command`]s; the owner of the
-/// [`Machine`](tutti_timeline::Machine) gives it them. Making one arms it: the transport starts
-/// when the source does, or on the next [`step`](Self::step) if a reading says it already
-/// rolls. [`unfollow`](Self::unfollow) gives the app's tempo map and loop back.
+/// Use it when your program plays along with another device. Once a block, it looks at your
+/// [`Transport`] and returns the [`Command`]s that start, stop, move or speed it up to match. Your
+/// program gives them to the [`Machine`](tutti_timeline::Machine) that owns the transport.
 ///
-/// Call [`source`](Self::source) with each event of the source's reader, and
-/// [`step`](Self::step) once a block. Commands are placed on the frame the next block starts,
-/// plus the graph's output latency and one largest block, which every node can meet. A command
-/// cannot be taken back, but for a play, which a stop cancels, so while one has not taken effect
-/// the step gives no correction, and after it the step compares what is in force where its next
-/// commands go with what it wants and gives the difference: a refused command is given again. It
-/// reads the snapshot on that frame ([`Transport::at`]), so the changes queued in it count
-/// whether or not the machine has been [advanced](tutti_timeline::Machine::advance) to them.
+/// Call [`source`](Self::source) with each event of the source's reader, and [`step`](Self::step)
+/// once a block. A new follower is *armed*: the transport starts when the source does.
+/// [`unfollow`](Self::unfollow) gives your tempo map and loop back.
 ///
-/// - **Position.** The transport's beat on a frame is to equal the source's beat at the instant
-///   that frame is heard. The difference is closed by the tempo: the source's, raised by up to
-///   2 % by a proportional and integral correction (1 /s and 0.5 /s²), at most every 250 ms
-///   once locked and at once before. Past a quarter beat for half a second, the transport is
-///   moved.
-/// - **Start.** From stopped, the transport starts on the source's start position, so its
-///   attack is heard, and catches up; if that would leave it past a quarter beat behind, it
-///   starts where the source then is. A Start while rolling, or before a stop has taken
-///   effect, moves it to where the source is, and so does one of a source that states a time,
-///   which has no downbeat to keep.
-/// - **Stopped.** A stop pauses on the source's position, a locate moves a stopped transport,
-///   and the source's tempo is followed while it gives one.
-/// - **Loop.** While the source owns the position, the loop is off.
-/// - **Silence.** See [`Freewheel`]. Once the freewheel has stopped the transport, the
-///   source's ticks alone do not start it again, as many sources send them while stopped: a
-///   Start or a Continue does, or a reading of a source that states a time. A Stop lost in a silence shorter than the freewheel is not seen.
-///
-/// A transport that follows is not one to send time code from, since the seconds of the map it
-/// publishes are not those of the app's song: an app that has to pass time code on passes on
-/// what it receives.
-///
-/// # Sources that state a time
-///
-/// A source that states beats (MIDI Clock) sets the tempo: the transport gets a constant map
-/// at it. One that states a time (a time code) says only where in the song it is, so the app's
-/// own tempo map stays: the beat is the map's beat at that time, and what is published is that
-/// map with [`TempoMap::scaled`](TempoMap::scaled) by the source's speed and the correction.
-/// Where that would take a tempo of the map out of range, the map is published as it is and
-/// the slip rule keeps the position. A time source runs only while it plays, so a reading of it
-/// starts the transport again after the freewheel stopped it, and a freewheel that ends so
-/// goes back to the last position it stated.
-///
-/// The app writes play, stop, seek, tempo and loop through [`intent`](Self::intent) while
-/// following, not to the machine. [`source`](Self::source) does not allocate;
-/// [`step`](Self::step) allocates when it makes a tempo map, and once to keep the app's.
+/// While following, write play, stop, seek, tempo and loop through [`intent`](Self::intent), not to
+/// the machine.
 ///
 /// # Examples
+///
+/// A source starts at 100 bpm. Your program's own tempo is 120:
 ///
 /// ```
 /// use tutti_sync::{FollowSettings, Follower, Heard, Position, Reading, SourceEvent};
@@ -246,7 +261,7 @@ struct Source {
 /// let mut machine = Machine::new(transport);
 /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
 ///
-/// // The source's first clock after a Start, at the input's time 1 s.
+/// // The source's first tick after a Start, at the input's time 1 s.
 /// let at = Instant::from_micros(1_000_000);
 /// follower.source(SourceEvent::Start { at, position: Position::Song(Beat::ZERO) });
 /// let reading = Reading::Song { beat: Some(Beat::ZERO), tempo: Some(bpm) };
@@ -258,12 +273,73 @@ struct Source {
 /// for command in follower.step(machine.transport(), heard, now, Samples::ZERO) {
 ///     machine.command(command, now)?;
 /// }
+///
+/// // The transport now plays, at the source's tempo.
 /// let start = machine.deadline().unwrap();
 /// machine.advance(start);
 /// assert_eq!(machine.transport().position_at(start).state, PlayState::Playing);
 /// assert_eq!(machine.transport().tempo_map().constant_tempo(), Some(bpm));
 /// # Ok::<(), tutti_sync::tutti_timeline::CommandError>(())
 /// ```
+///
+/// # How the position is kept
+///
+/// The transport's beat on a frame is to equal the source's beat at the instant that frame is
+/// heard. The difference is closed by the tempo. It is the source's, raised or lowered by up to 2 %
+/// by a proportional and integral correction (1 /s and 0.5 /s²), at most every 250 ms once locked
+/// and at once before. Past a quarter beat for half a second, the transport is moved.
+///
+/// # Starting, stopping and looping
+///
+/// - **Start.** From stopped, the transport starts on the source's start position, so its attack is
+///   heard, and catches up. If that would leave it past a quarter beat behind, it starts where the
+///   source then is.
+/// - **Start while rolling**, or before a stop has taken effect, moves it to where the source is.
+///   So does a start of a source that states a time, which has no downbeat to keep.
+/// - **Stopped.** A stop pauses on the source's position, a locate moves a stopped transport, and
+///   the source's tempo is followed while it gives one.
+/// - **Loop.** While the source sets the position, the loop is off.
+///
+/// # When the source goes silent
+///
+/// See [`Freewheel`]. Once the freewheel has stopped the transport, the source's ticks alone do not
+/// start it again, as many sources send them while stopped. A Start or a Continue does, or a
+/// reading of a source that states a time.
+///
+/// A Stop lost in a silence shorter than the freewheel is not seen.
+///
+/// # Sources that state a time
+///
+/// A source that states beats (MIDI Clock) sets the tempo: the transport gets a constant map at it.
+///
+/// One that states a time (a time code) says only where in the song it is, so your own tempo map
+/// stays. The beat is the map's beat at that time. The transport gets that map with
+/// [`TempoMap::scaled`](TempoMap::scaled) by the source's speed and the correction.
+///
+/// Where that would take a tempo of the map out of range, the map is given as it is and the
+/// quarter-beat rule keeps the position. A time source runs only while it plays. So a reading of it
+/// starts the transport again after the freewheel stopped it, and a freewheel that ends so goes
+/// back to the last position it stated.
+///
+/// A transport that follows is not one to send time code from, since the seconds of the map it has
+/// are not those of your song. A program that has to pass time code on passes on what it receives.
+///
+/// # Where the commands go
+///
+/// Commands are placed on the frame the next block starts, plus the graph's output latency and one
+/// largest block, which every node can meet. A command cannot be taken back, except for a play,
+/// which a stop cancels.
+///
+/// So while a command has not taken effect, the step gives no correction. After it, the step
+/// compares what is in force where its next commands go with what it wants, and gives the
+/// difference: a refused command is given again. It reads the transport on that frame
+/// ([`Transport::at`]), so the changes queued in it count whether or not the machine has been
+/// [advanced](tutti_timeline::Machine::advance) to them.
+///
+/// # Memory
+///
+/// [`source`](Self::source) does not allocate. [`step`](Self::step) allocates when it makes a tempo
+/// map, and once to keep yours.
 #[derive(Clone, Debug)]
 pub struct Follower {
     settings: FollowSettings,
@@ -295,7 +371,11 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// Creates an armed follower.
+    /// Creates an armed follower: the transport starts when the source does.
+    ///
+    /// If a reading already says the source rolls, the next [`step`](Self::step) starts it.
+    ///
+    /// See [`Follower`] for an example.
     #[must_use]
     pub fn new(settings: FollowSettings) -> Self {
         Self {
@@ -320,8 +400,11 @@ impl Follower {
         }
     }
 
-    /// Takes an event of the source. What it asks of the transport comes from the next
-    /// [`step`](Self::step).
+    /// Takes an event of the source.
+    ///
+    /// What it asks of the transport comes from the next [`step`](Self::step).
+    ///
+    /// See [`Follower`] for an example.
     pub fn source(&mut self, event: SourceEvent) {
         let rolled = matches!(
             self.following,
@@ -428,8 +511,40 @@ impl Follower {
 
     /// Returns the commands that bring `transport` to the source.
     ///
-    /// `heard` places the audio clock against the input's, `next_block` is the first frame not
-    /// yet rendered and `latency` the graph's output latency.
+    /// Call it once a block. `heard` lines up the audio clock with the input's, `next_block` is the
+    /// first frame not yet rendered and `latency` the graph's output latency.
+    ///
+    /// # Examples
+    ///
+    /// A source that is not playing is moved to the third bar, and the stopped transport goes with
+    /// it:
+    ///
+    /// ```
+    /// use tutti_sync::{FollowSettings, Follower, Heard, Position, SourceEvent};
+    /// use tutti_sync::tutti_timeline::{Machine, Transport};
+    /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    ///
+    /// // Two bars of four beats in.
+    /// follower.source(SourceEvent::Locate { position: Position::Song(Beat::new(8.0)) });
+    ///
+    /// let now = Frame::ZERO;
+    /// let heard = Heard { frame: now, at: Instant::from_micros(1_000_000) };
+    /// for command in follower.step(machine.transport(), heard, now, Samples::ZERO) {
+    ///     machine.command(command, now)?;
+    /// }
+    /// let due = machine.deadline().unwrap();
+    /// machine.advance(due);
+    /// assert_eq!(machine.transport().position_at(due).beat, Beat::new(8.0));
+    /// # Ok::<(), tutti_sync::tutti_timeline::CommandError>(())
+    /// ```
     pub fn step(
         &mut self,
         transport: &Transport,
@@ -670,8 +785,39 @@ impl Follower {
         commands
     }
 
-    /// Takes what the user asks while following. `next_block` is the first frame not yet
-    /// rendered.
+    /// Takes what the user asks while following.
+    ///
+    /// `next_block` is the first frame not yet rendered. The [`Reply`] has the commands for the
+    /// transport, and what to [`Ask`] of the source if your program can control it.
+    ///
+    /// # Examples
+    ///
+    /// The source has not started yet:
+    ///
+    /// ```
+    /// use tutti_sync::{Ask, FollowSettings, Follower, Following, Intent};
+    /// use tutti_sync::tutti_timeline::Transport;
+    /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    ///
+    /// // Play: it is the source that has to start.
+    /// let reply = follower.intent(Intent::Play, &transport, Frame::ZERO);
+    /// assert_eq!(reply.ask, Some(Ask::Play));
+    ///
+    /// // Seek: it is the source that has to move.
+    /// let reply = follower.intent(Intent::Seek(Beat::new(8.0)), &transport, Frame::ZERO);
+    /// assert_eq!(reply.ask, Some(Ask::Locate(Beat::new(8.0))));
+    ///
+    /// // Stop: no start of the source is followed until the next Play.
+    /// let reply = follower.intent(Intent::Stop, &transport, Frame::ZERO);
+    /// assert_eq!(reply.ask, Some(Ask::Stop));
+    /// assert_eq!(follower.status().following, Following::Disarmed);
+    /// ```
     pub fn intent(&mut self, intent: Intent, transport: &Transport, next_block: Frame) -> Reply {
         let transport = transport.at(next_block);
         let mut kept = self.take_kept(transport);
@@ -728,11 +874,33 @@ impl Follower {
         reply
     }
 
-    /// Returns the app's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
-    /// edits made while following. While following, `transport` publishes another, at the
-    /// source's tempo or speed. Before the follower has published any, it is `transport`'s own.
+    /// Returns your program's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
+    /// edits made while following.
     ///
-    /// What an app tells the source of a beat, it works out from this map.
+    /// While following, `transport` has another map, at the source's tempo or speed. So work out
+    /// from this one whatever you tell the source about a beat. Before the follower has given the
+    /// transport a map, it is `transport`'s own.
+    ///
+    /// # Examples
+    ///
+    /// A tempo change while following is kept, though it is not yet heard:
+    ///
+    /// ```
+    /// use tutti_sync::{FollowSettings, Follower, Intent};
+    /// use tutti_sync::tutti_timeline::Transport;
+    /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let old = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport =
+    ///     Transport::new(old, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    ///
+    /// let new = Bpm::new(90.0).unwrap();
+    /// follower.intent(Intent::Tempo(TempoMap::constant(new)), &transport, Frame::ZERO);
+    /// assert_eq!(follower.app_tempo_map(&transport).constant_tempo(), Some(new));
+    /// ```
     #[must_use]
     pub fn app_tempo_map<'a>(&'a self, transport: &'a Transport) -> &'a TempoMap {
         self.kept
@@ -740,8 +908,32 @@ impl Follower {
             .map_or_else(|| transport.tempo_map(), |kept| &kept.tempo)
     }
 
-    /// Ends following and returns the commands that give the app its tempo map and loop back,
-    /// with the edits made while following. The transport rolls on or stays stopped, as it is.
+    /// Stops following and returns the commands that give your program its tempo map and loop back.
+    ///
+    /// They include the edits made while following. The transport rolls on or stays stopped, as it
+    /// is.
+    ///
+    /// # Examples
+    ///
+    /// A follower that never looked at the transport has nothing to give back:
+    ///
+    /// ```
+    /// use tutti_sync::{FollowSettings, Follower, Intent};
+    /// use tutti_sync::tutti_timeline::Transport;
+    /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// assert!(Follower::new(FollowSettings::MIDI_CLOCK).unfollow().is_empty());
+    ///
+    /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport =
+    ///     Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// follower.intent(Intent::Loop(None), &transport, Frame::ZERO);
+    /// // The tempo map and the loop.
+    /// assert_eq!(follower.unfollow().len(), 2);
+    /// ```
     #[must_use]
     pub fn unfollow(self) -> Commands {
         let mut commands = Commands::new();
@@ -764,7 +956,30 @@ impl Follower {
         commands
     }
 
-    /// Returns a reading of it.
+    /// Returns what the follower is doing now.
+    ///
+    /// # Examples
+    ///
+    /// A source that goes silent while it plays:
+    ///
+    /// ```
+    /// use tutti_sync::{FollowSettings, Follower, Following, Position, SourceEvent};
+    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_units::Beat;
+    ///
+    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// assert_eq!(follower.status().following, Following::Armed);
+    ///
+    /// let at = Instant::from_micros(0);
+    /// follower.source(SourceEvent::Start { at, position: Position::Song(Beat::ZERO) });
+    /// assert_eq!(follower.status().following, Following::Rolling);
+    ///
+    /// let since = Instant::from_micros(500_000);
+    /// follower.source(SourceEvent::Lost { at: since });
+    /// assert_eq!(follower.status().following, Following::Freewheeling { since });
+    /// // The freewheel of MIDI Clock is one second.
+    /// assert_eq!(follower.deadline(), Some(Instant::from_micros(1_500_000)));
+    /// ```
     #[must_use]
     pub fn status(&self) -> Status {
         Status {
@@ -779,8 +994,10 @@ impl Follower {
         }
     }
 
-    /// Returns when the freewheel ends, by the input's clock, or `None` when nothing waits on
-    /// time. The [`step`](Self::step) whose frame is heard then stops the transport.
+    /// Returns when the freewheel ends, by the input's clock, or `None` when nothing waits on time.
+    ///
+    /// The [`step`](Self::step) whose frame is heard then stops the transport. See
+    /// [`status`](Self::status) for an example.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         let Following::Freewheeling { since } = self.following else {
