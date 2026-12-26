@@ -10,7 +10,7 @@
 
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
-use tutti_nodes_midi::{MtcOut, Publisher};
+use tutti_nodes_midi::{MtcOut, TransportPublisher};
 use tutti_sync_midi::MtcReader;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message as System};
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
@@ -170,9 +170,8 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
     let frame = f64::from(per) / f64::from(frames_a);
     let quarter = frame / 4.0;
 
-    let mut leader = machine();
-    let session = Publisher::new(leader.transport().clone());
-    let (mut node, readings) = MtcOut::new(&session, TimeCode::new(rate, origin).unwrap());
+    let mut leader = TransportPublisher::new(machine().transport().clone());
+    let (mut node, readings) = MtcOut::new(&leader, TimeCode::new(rate, origin).unwrap());
     let mut rig = NodeRig::<f32>::prepare(&mut node, RenderConfig::default()).unwrap();
     let [output] = rig.declaration().event_outputs().indices().unwrap();
 
@@ -280,7 +279,6 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
                 };
                 leader.command(command, Frame::new(now)).unwrap();
                 leader.advance(Frame::new(now));
-                session.publish(leader.transport().clone());
             }
         }
         let comes_out = OutputFrame::new(
