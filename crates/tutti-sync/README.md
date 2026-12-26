@@ -34,6 +34,9 @@ assert!((bpm - 125.0).abs() < 0.1);
 [`Ticks`]: https://docs.rs/tutti-sync/latest/tutti_sync/struct.Ticks.html
 [`Follower`]: https://docs.rs/tutti-sync/latest/tutti_sync/struct.Follower.html
 
+The `serde` feature, which enables no `std`, adds `Serialize` and `Deserialize` to `FollowSettings` and `Freewheel`, the
+settings an app saves.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

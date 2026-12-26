@@ -34,6 +34,7 @@ pub struct Heard {
 
 /// What the transport does when a rolling source goes silent.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Freewheel {
     /// Roll on at the source's last tempo or speed for this long, then stop and wait for the source to
     /// start again.
@@ -44,6 +45,7 @@ pub enum Freewheel {
 
 /// How a [`Follower`] follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FollowSettings {
     /// How long before its stamp a message was sent: the input's fixed delay.
     pub offset: Seconds,

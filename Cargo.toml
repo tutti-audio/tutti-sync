@@ -23,6 +23,9 @@ tutti-nodes-midi = { git = "https://github.com/tutti-audio/tutti-nodes", rev = "
 tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", rev = "31efaabe0594c09961897646f4a9e6f966adb88a" }
 # The fixed-capacity list of a step's commands.
 arrayvec = { version = "0.7.6", default-features = false }
+# Behind `tutti-sync`'s `serde` feature; `serde_json` for its tests.
+serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
+serde_json = "1.0.100"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
