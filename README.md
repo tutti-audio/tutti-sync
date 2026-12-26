@@ -4,169 +4,94 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
 
-Following another machine's tempo and position. It reads MIDI Clock or MIDI Time Code from
-its arrival times and keeps a [tutti-timeline](https://github.com/tutti-audio/tutti-timeline)
-transport with the source: its starts, stops, locates, tempo and speed. It also reads MIDI
-Machine Control, and builds what an app sends to the machine it follows.
+tutti-sync lets your Rust program keep time with another device, so that a drum machine and a
+computer play together. The other device leads and your program follows it.
 
-The crates are under [`crates/`](crates), each with its own README:
-
-- [`tutti-sync`](crates/tutti-sync): the tick follower and the transport follower.
-- [`tutti-sync-midi`](crates/tutti-sync-midi): the MIDI Clock, MIDI Time Code and MIDI Machine
-  Control readers.
-
-It builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics and no std. CI checks it.
+* Start, stop and jump when the other device does.
+* Play at its tempo (speed), and stay in step while it changes.
+* Follow MIDI Clock, MIDI Time Code or MIDI Machine Control.
+* Carry on through a short silence, such as a loose cable.
 
 ## Example
 
-An app following MIDI Clock or time code. It gives each System message of its input with the
-time it arrived, and calls `block` before it renders each block. Nothing here reads a clock or
-starts a thread.
+The crates are not on crates.io yet, so depend on this one from git. It brings the others with
+it.
 
 ```toml
 [dependencies]
 tutti-sync-midi = { git = "https://github.com/tutti-audio/tutti-sync" }
 ```
 
+Here a drum machine plays at 120 beats per minute, and a program set to 90 follows it:
+
 ```rust
-use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
+use tutti_sync_midi::ClockReader;
+use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Playback, Transport};
+use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Transport};
 use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard, SourceEvent};
-use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
-use tutti_sync_midi::{ClockReader, MtcReader};
+use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Following, Heard};
 
-/// Reads the source the user chose to follow.
-enum Reader {
-    Clock(ClockReader),
-    TimeCode(MtcReader),
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The program's transport: 90 bpm, 48 kHz, in blocks of 480 frames (10 ms).
+    let map = TempoMap::constant(Bpm::new(90.0).ok_or("no tempo")?);
+    let block_len = Samples::new(480);
+    let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, block_len);
+    let mut machine = Machine::new(transport);
+
+    let mut reader = ClockReader::new();
+    let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+
+    // The drum machine says Start, then sends 24 clocks a quarter note: one each 20 833 µs.
+    let start = Message::RealTime(RealTime::Start);
+    reader.read(start, Instant::from_micros(0)).into_iter().for_each(|e| follower.source(e));
+    let mut clocks = 0;
+
+    for block in 0..300 {
+        let now = Instant::from_micros(block * 10_000);
+        while clocks * 20_833 <= block * 10_000 {
+            let at = Instant::from_micros(clocks * 20_833);
+            let clock = Message::RealTime(RealTime::TimingClock);
+            reader.read(clock, at).into_iter().for_each(|e| follower.source(e));
+            clocks += 1;
+        }
+
+        // Once a block: ask what the transport should do, and do it.
+        let frame = Frame::new(block * 480);
+        let heard = Heard { frame, at: now };
+        for command in follower.step(machine.transport(), heard, frame, Samples::ZERO) {
+            machine.command(command, frame)?;
+        }
+        // An audio engine does this as it renders.
+        let end = Frame::new((block + 1) * 480);
+        while let Some(due) = machine.deadline().filter(|&due| due < end) {
+            machine.advance(due);
+        }
+    }
+
+    assert_eq!(follower.status().following, Following::Rolling);
+    let tempo = follower.status().tempo.ok_or("no tempo yet")?;
+    assert!((tempo.get() - 120.0).abs() < 0.1);
+    Ok(())
 }
-
-struct Following {
-    reader: Reader,
-    follower: Follower,
-    /// The app's transport.
-    machine: Machine,
-}
-
-impl Following {
-    fn new(reader: Reader, transport: Transport) -> Self {
-        let settings = match reader {
-            Reader::Clock(_) => FollowSettings::MIDI_CLOCK,
-            Reader::TimeCode(_) => FollowSettings::TIME_CODE,
-        };
-        Self {
-            reader,
-            follower: Follower::new(settings),
-            machine: Machine::new(transport),
-        }
-    }
-
-    /// Takes a System message of the input, which arrived at `at`.
-    fn input(&mut self, message: Message, at: Instant) {
-        let events = match (&mut self.reader, message) {
-            (Reader::Clock(clock), message) => clock.read(message, at),
-            (Reader::TimeCode(code), Message::Common(Common::QuarterFrame(piece))) => {
-                code.quarter_frame(piece, at)
-            }
-            // A time code source also sends Full Messages, which are System Exclusive:
-            // read one with `tutti_universal_sysex::read` and give it to `full_message`.
-            (Reader::TimeCode(_), _) => return,
-        };
-        for event in events {
-            self.follower.source(event);
-        }
-    }
-
-    /// Takes a source that has gone silent for lost.
-    fn on_timeout(&mut self, now: Instant) {
-        let event: Option<SourceEvent> = match &mut self.reader {
-            Reader::Clock(clock) => clock.on_timeout(now),
-            Reader::TimeCode(code) => code.on_timeout(now),
-        };
-        if let Some(event) = event {
-            self.follower.source(event);
-        }
-    }
-
-    /// Before the block that starts at `next_block` is rendered. `heard` pairs a frame of the
-    /// output with the time it is heard, on the input's clock; `latency` is the graph's.
-    fn block(&mut self, now: Instant, heard: Heard, next_block: Frame, latency: Samples) {
-        self.on_timeout(now);
-        let commands = self
-            .follower
-            .step(self.machine.transport(), heard, next_block, latency);
-        for command in commands {
-            if self.machine.command(command, next_block + latency).is_err() {
-                // The transport refused it, its queue being full: report it.
-            }
-        }
-    }
-
-    /// Takes the transport to `end`, which an audio engine does as it renders.
-    fn render(&mut self, end: Frame) {
-        while let Some(due) = self.machine.deadline().filter(|due| *due < end) {
-            self.machine.advance(due);
-        }
-    }
-}
-
-// A source at 120 bpm, and an app at 90 with 10 ms blocks.
-const BLOCK: u64 = 480;
-let transport = Transport::new(
-    TempoMap::constant(Bpm::new(90.0).unwrap()),
-    MeterMap::default(),
-    SampleRate::HZ_48000,
-    Samples::new(BLOCK as usize),
-);
-let mut following = Following::new(Reader::Clock(ClockReader::new()), transport);
-# // Time code is taken the same way.
-# let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
-# let _ = Reader::TimeCode(MtcReader::new(midnight));
-
-following.input(Message::RealTime(RealTime::Start), Instant::from_micros(0));
-let mut clock = 0;
-for block in 0..300 {
-    let now = Instant::from_micros(block * 10_000);
-    // 24 Timing Clocks a quarter note: one each 20 833 µs at 120 bpm.
-    while clock * 20_833 <= block * 10_000 {
-        let at = Instant::from_micros(clock * 20_833);
-        following.input(Message::RealTime(RealTime::TimingClock), at);
-        clock += 1;
-    }
-    let next_block = Frame::new(block * BLOCK);
-    let heard = Heard { frame: next_block, at: now };
-    following.block(now, heard, next_block, Samples::new(BLOCK as usize));
-    following.render(Frame::new((block + 1) * BLOCK));
-}
-
-assert!(matches!(following.machine.transport().playback(), Playback::Playing { .. }));
-// The source's tempo, as read. The transport's own is this, trimmed while it closes on the
-// source's position.
-let tempo = following.follower.status().tempo.unwrap();
-assert!((tempo.get() - 120.0).abs() < 0.1, "{tempo:?}");
 ```
 
-## What belongs here
+## The crates
 
-The follower's side of synchronisation, as sans-IO code: the loop that turns jittery arrivals
-into a tempo and a position, the rules for lock and loss, and the commands that bring a
-transport to the source. The messages themselves are
-[tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec)'s. Ableton Link is GPL and
-would be a repository of its own.
+| Looking for | Use |
+|---|---|
+| Following MIDI Clock, MIDI Time Code or MIDI Machine Control | [`tutti-sync-midi`](crates/tutti-sync-midi) |
+| Keeping a transport with a source of another kind, or smoothing the arrivals of a tick | [`tutti-sync`](crates/tutti-sync) |
 
-## Minimum Rust version
+## Good to know
 
-Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
+The transport comes from [tutti-timeline](https://github.com/tutti-audio/tutti-timeline). The
+crates read no clock, start no thread and open no MIDI port: your program passes in each message
+with the time it arrived. They are `no_std`, and also build for targets with no 64-bit atomics.
 
-## Releasing
-
-The sibling crates are git dependencies until they are published, and crates.io refuses a
-crate with a git dependency, so those of tutti-units, tutti-midi-spec and tutti-timeline are
-published first.
+Rust 1.100 or later. To work on this repository, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
@@ -174,5 +99,5 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
-this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
 without any additional terms or conditions.
