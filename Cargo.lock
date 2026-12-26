@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-interpolation"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=dbed1595c0bc428376473e25a0a3e62de0c06b8e#dbed1595c0bc428376473e25a0a3e62de0c06b8e"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=084cf4f64936fa1de08f75478ec80c42f08d0ddf#084cf4f64936fa1de08f75478ec80c42f08d0ddf"
 dependencies = [
  "thiserror",
  "tutti-buffers",
@@ -408,7 +408,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-window"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=dbed1595c0bc428376473e25a0a3e62de0c06b8e#dbed1595c0bc428376473e25a0a3e62de0c06b8e"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=084cf4f64936fa1de08f75478ec80c42f08d0ddf#084cf4f64936fa1de08f75478ec80c42f08d0ddf"
 dependencies = [
  "tutti-units",
 ]
@@ -479,7 +479,7 @@ dependencies = [
 [[package]]
 name = "tutti-midi-effects"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=9981c0309119b8aaa4cb2c19f70ae52b1b6af178#9981c0309119b8aaa4cb2c19f70ae52b1b6af178"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=16860185a9f26e772a89628d6b058fb0481976e0#16860185a9f26e772a89628d6b058fb0481976e0"
 dependencies = [
  "tutti-general-midi",
  "tutti-midi-file",
@@ -541,7 +541,7 @@ dependencies = [
 [[package]]
 name = "tutti-nodes-control"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=9981c0309119b8aaa4cb2c19f70ae52b1b6af178#9981c0309119b8aaa4cb2c19f70ae52b1b6af178"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=16860185a9f26e772a89628d6b058fb0481976e0#16860185a9f26e772a89628d6b058fb0481976e0"
 dependencies = [
  "arc-lend",
  "thiserror",
@@ -559,7 +559,7 @@ dependencies = [
 [[package]]
 name = "tutti-nodes-midi"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-nodes?rev=9981c0309119b8aaa4cb2c19f70ae52b1b6af178#9981c0309119b8aaa4cb2c19f70ae52b1b6af178"
+source = "git+https://github.com/tutti-audio/tutti-nodes?rev=16860185a9f26e772a89628d6b058fb0481976e0#16860185a9f26e772a89628d6b058fb0481976e0"
 dependencies = [
  "arc-lend",
  "tutti-buffers",
@@ -677,7 +677,7 @@ dependencies = [
 [[package]]
 name = "tutti-timeline"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-timeline?rev=d09f59f9ed7d14b5bb5aae77da825d10057f0b12#d09f59f9ed7d14b5bb5aae77da825d10057f0b12"
+source = "git+https://github.com/tutti-audio/tutti-timeline?rev=4d100825a0fa3e507339475639e5a3676c4e9638#4d100825a0fa3e507339475639e5a3676c4e9638"
 dependencies = [
  "arrayvec",
  "libm",
