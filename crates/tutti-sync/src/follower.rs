@@ -186,11 +186,11 @@ struct Source {
 /// Call [`source`](Self::source) with each event of the source's reader, and
 /// [`step`](Self::step) once a block. Commands are placed on the frame the next block starts,
 /// plus the graph's output latency and one largest block, which every node can meet. A command
-/// cannot be taken back, so while one has not taken effect the step gives no correction, and
-/// after it the step compares what is in force where its next commands go with what it wants
-/// and gives the difference: a refused command is given again. It reads the snapshot on that
-/// frame ([`Transport::at`]), so the changes queued in it count whether or not the machine has
-/// been [advanced](tutti_timeline::Machine::advance) to them.
+/// cannot be taken back, but for a play, which a stop cancels, so while one has not taken effect
+/// the step gives no correction, and after it the step compares what is in force where its next
+/// commands go with what it wants and gives the difference: a refused command is given again. It
+/// reads the snapshot on that frame ([`Transport::at`]), so the changes queued in it count
+/// whether or not the machine has been [advanced](tutti_timeline::Machine::advance) to them.
 ///
 /// - **Position.** The transport's beat on a frame is to equal the source's beat at the instant
 ///   that frame is heard. The difference is closed by the tempo: the source's, raised by up to
@@ -707,10 +707,9 @@ impl Follower {
                 self.error = None;
                 self.trim.reset();
                 if rolls {
-                    // Not before a start already given.
-                    let at = pending.map_or(At::NextBlock, At::Frame);
+                    // At once: a stop cancels a start that is still pending.
                     reply.commands.push(Command::Stop {
-                        at,
+                        at: At::NextBlock,
                         mode: StopMode::Pause,
                     });
                     self.issued = Some(pending.unwrap_or(next_block));

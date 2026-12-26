@@ -1,7 +1,7 @@
 use crate::common::at;
 use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync::tutti_timeline::{At, Command, LoopRegion, Playback, StopMode};
+use tutti_sync::tutti_timeline::{At, Command, LoopRegion, PlayState, Playback, StopMode};
 use tutti_sync::tutti_units::{Beat, Frame, Samples, Seconds};
 use tutti_sync::{
     Ask, Commands, FollowSettings, Following, Freewheel, Heard, Intent, Position, Reading,
@@ -512,7 +512,40 @@ fn the_users_stop_disarms_until_play() {
 }
 
 #[test]
-fn the_users_stop_before_the_start_has_taken_effect_comes_after_it() {
+fn the_users_stop_before_the_start_has_taken_effect_cancels_it() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 120.0);
+    rig.start(&mut source);
+    let now = Frame::new(rig.now);
+    let reply = rig
+        .follower
+        .intent(Intent::Stop, rig.machine.transport(), now);
+    // An app with no latency of its own: the stop takes effect a block before the start's frame.
+    let stop = rig
+        .machine
+        .command(reply.commands[0].clone(), now)
+        .unwrap()
+        .id;
+    rig.machine.advance(now);
+    // Only the stop is due on this frame, so what else ended on it, given before the stop, is
+    // the start, cancelled.
+    let ended: Vec<_> = rig.machine.finished().iter().map(|end| end.id).collect();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(ended[0], stop);
+    assert!(ended[1] < stop);
+    assert_eq!(
+        reply.commands.as_slice(),
+        [Command::Stop {
+            at: At::NextBlock,
+            mode: StopMode::Pause
+        }]
+    );
+    rig.roll(&source, 10);
+    assert!(!rig.playing());
+}
+
+#[test]
+fn the_users_stop_on_the_starts_frame_leaves_nothing_rolling() {
     let mut rig = Rig::new(CLOCK);
     let mut source = Source::new(0.0, 120.0);
     let target = rig.target();
@@ -520,14 +553,11 @@ fn the_users_stop_before_the_start_has_taken_effect_comes_after_it() {
     let reply = rig
         .follower
         .intent(Intent::Stop, rig.machine.transport(), Frame::new(rig.now));
+    // The first frame the app has not rendered, past its latency, is the start's own.
+    assert_eq!(Frame::new(rig.now + BLOCK), target);
     rig.give(&reply.commands);
-    assert_eq!(
-        reply.commands.as_slice(),
-        [Command::Stop {
-            at: At::Frame(target),
-            mode: StopMode::Pause
-        }]
-    );
+    let at_target = rig.machine.transport().at(target).position_at(target);
+    assert_ne!(at_target.state, PlayState::Playing);
     rig.roll(&source, 10);
     assert!(!rig.playing());
 }
