@@ -1,40 +1,48 @@
 # tutti-sync-midi
 
-Reads what MIDI says of where another machine is into the events
-[tutti-sync](https://docs.rs/tutti-sync)'s follower takes, and MIDI Machine Control:
+Follow another device's MIDI Clock, MIDI Time Code or MIDI Machine Control, so that your Rust
+program keeps time with a drum machine, a tape machine or a video player.
 
-- `ClockReader`: MIDI Clock, with its Start, Stop, Continue and Song Position Pointer.
-- `MtcReader`: MIDI Time Code's Quarter Frames and Full Message, and the NAK that says a
-  source has stopped. It measures the speed, follows time code read from VITC and reports
-  reverse.
-- `MmcReader`: the Machine Control Commands a controller sends this device, as requests
-  (play, stop, locate and so on) the app acts on; open loop only. `mmc_commands` builds what
-  this device sends for what the follower asks. Its docs give the rule about echoes: what is
-  received is never sent on.
-
-The crate is sans-IO: no thread, clock or I/O. The caller gives it the arrival time of each
-message. It is `no_std` and has no `unsafe` code.
+* MIDI Clock: the tempo, Start, Stop, Continue and the place in the song.
+* MIDI Time Code: the time, the speed, and when the source stops or runs backwards.
+* MIDI Machine Control: play, stop, locate and the other buttons of a controller. It can also
+  build the commands you send back.
 
 ## Example
+
+The crate is not on crates.io yet, so depend on it from git:
+
+```toml
+[dependencies]
+tutti-sync-midi = { git = "https://github.com/tutti-audio/tutti-sync" }
+```
+
+A drum machine starts, and the follower hears of it:
 
 ```rust
 use tutti_sync_midi::ClockReader;
 use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower};
+use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Following};
 use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 
-let mut reader = ClockReader::new();
-let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+fn main() {
+    let mut reader = ClockReader::new();
+    let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
 
-// For each System message of the input, with the time it arrived.
-for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] {
-    for event in reader.read(Message::RealTime(message), Instant::from_micros(micros)) {
-        follower.source(event);
+    // For each System message of the input, with the time it arrived.
+    for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] {
+        for event in reader.read(Message::RealTime(message), Instant::from_micros(micros)) {
+            follower.source(event);
+        }
     }
+    assert_eq!(follower.status().following, Following::Rolling);
+    // Once a block, call `follower.step` and give the transport what it returns; and call
+    // `reader.on_timeout` at `reader.deadline()`, giving the follower what it returns.
 }
-// Once a block, call `follower.step` and give the transport what it returns; and call
-// `reader.on_timeout` at `reader.deadline()`, giving the follower what it returns.
 ```
+
+`cargo doc --open -p tutti-sync-midi` shows every type and a whole app side. The crate is
+`no_std`. It opens no MIDI port: your program passes in each message.
 
 ## License
 

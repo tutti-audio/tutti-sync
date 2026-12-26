@@ -12,7 +12,9 @@ const CLOCKS_PER_MIDI_BEAT: u64 = Message::TIMING_CLOCKS_PER_QUARTER_NOTE as u64
 /// The events of one message, in order: at most three, a loss, a stop and a locate.
 pub type ClockEvents = ArrayVec<SourceEvent, 3>;
 
-/// What a [`ClockReader`] has counted since it was made.
+/// What a [`ClockReader`] has counted since it was made: messages lost, late or out of place.
+///
+/// See [`ClockReader::read`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ClockCounts {
     /// What its [`Ticks`] counted of the Timing Clocks.
@@ -28,31 +30,14 @@ enum Pending {
     Continue,
 }
 
-/// Reads MIDI Clock into [`SourceEvent`]s.
+/// Reads the MIDI Clock of a device, such as a drum machine.
 ///
-/// Beats are quarter notes, counted from the source's Start: a Timing Clock is a 24th of one,
-/// and a Song Position Pointer's MIDI beat a sixteenth note, six clocks.
+/// Give it each System message of the input with the time it arrived, and pass the
+/// [`SourceEvent`]s it returns to a [`Follower`](tutti_sync::Follower). Call
+/// [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline) to notice a source that has
+/// gone silent.
 ///
-/// - **Start** and **Continue** take effect on the next Timing Clock (MIDI 1.0 Detailed
-///   Specification, p. 30), which is the source at beat 0, or where it stopped or was last
-///   pointed to. That clock sets the phase anew and gives [`SourceEvent::Start`] with a
-///   reading. Either of them while the source plays is redundant and ignored (p. 32).
-/// - **Stop** stops the source where its next clock would have been, which is where a Continue
-///   resumes (p. 31). A Stop before the clock a Start waits for cancels it.
-/// - **Song Position Pointer** moves a source that does not play. It may only be sent then
-///   (p. 29), so one that arrives while the source plays is not acted on and is counted.
-/// - **System Reset** stops the source and puts it at beat 0 (p. 33).
-/// - **Timing Clock** gives a reading: the tempo as soon as there is a period, and the position
-///   while playing. Sources may send clocks while stopped, which give the tempo alone.
-/// - **Silence** is [`Ticks`]' rule. While playing it gives [`SourceEvent::Lost`]; the source
-///   still counts as playing, and when its clocks return the silence is counted as clocks of
-///   the last period.
-/// - **After a silence**, a source may have stopped without being heard to. A Start is then
-///   taken, and a Continue or a Song Position Pointer says that it did stop: it gives
-///   [`SourceEvent::Stop`] first, and a Continue with no pointer starts where the source was
-///   when it went silent.
-///
-/// Other messages are not read. Every call takes constant time and none allocates.
+/// Beats are quarter notes, counted from the source's Start. A Timing Clock is a 24th of one.
 ///
 /// # Examples
 ///
@@ -71,6 +56,35 @@ enum Pending {
 /// let events = reader.read(Message::RealTime(RealTime::TimingClock), at);
 /// assert_eq!(events[0], SourceEvent::Start { at, position: Position::Song(Beat::ZERO) });
 /// ```
+///
+/// # Silence
+///
+/// A silence is measured as [`Ticks`] does it. While playing it gives [`SourceEvent::Lost`]. The
+/// source still counts as playing, and when its clocks return the silence is counted as clocks of
+/// the last period.
+///
+/// After a silence, a source may have stopped without being heard to. A Start is then taken. A
+/// Continue or a Song Position Pointer says that it did stop: it gives [`SourceEvent::Stop`] first,
+/// and a Continue with no pointer starts where the source was when it went silent.
+///
+/// # Specification
+///
+/// Page numbers are those of the MIDI 1.0 Detailed Specification.
+///
+/// - **Start** and **Continue** take effect on the next Timing Clock (p. 30), which is the source
+///   at beat 0, or where it stopped or was last pointed to. That clock sets the timing anew and
+///   gives [`SourceEvent::Start`] with a reading. Either of them while the source plays is
+///   redundant and ignored (p. 32).
+/// - **Stop** stops the source where its next clock would have been, which is where a Continue
+///   resumes (p. 31). A Stop before the clock a Start waits for cancels it.
+/// - **Song Position Pointer** moves a source that does not play. It counts *MIDI beats* (sixteenth
+///   notes, six clocks each). It may only be sent while stopped (p. 29), so one that arrives while
+///   the source plays is not acted on and is counted.
+/// - **System Reset** stops the source and puts it at beat 0 (p. 33).
+/// - **Timing Clock** gives a reading: the tempo as soon as there is a period, and the position
+///   while playing. Sources may send clocks while stopped, which give the tempo alone.
+///
+/// Other messages are not read. Every call takes constant time and none allocates.
 #[derive(Clone, Debug)]
 pub struct ClockReader {
     ticks: Ticks,
@@ -95,6 +109,8 @@ impl Default for ClockReader {
 
 impl ClockReader {
     /// Creates a reader of a source that does not play, at beat 0.
+    ///
+    /// See [`ClockReader`] for an example.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -109,8 +125,38 @@ impl ClockReader {
         }
     }
 
-    /// Takes a message that arrived at `at` and returns what it says of the source, with a
-    /// loss first if the silence before it was one.
+    /// Takes a message that arrived at `at` and returns what it says of the source.
+    ///
+    /// A loss comes first, if the silence before the message was one.
+    ///
+    /// # Examples
+    ///
+    /// Pointing a stopped source at its second beat, and continuing from there:
+    ///
+    /// ```
+    /// use tutti_sync_midi::ClockReader;
+    /// use tutti_sync_midi::tutti_midi1::U14;
+    /// use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
+    /// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
+    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_sync::tutti_units::Beat;
+    ///
+    /// let mut reader = ClockReader::new();
+    /// let at = Instant::from_micros(1_000);
+    /// let second = Position::Song(Beat::new(1.0));
+    ///
+    /// // Four sixteenth notes are one beat.
+    /// let pointer = Message::Common(Common::SongPositionPointer(U14::new(4).unwrap()));
+    /// assert_eq!(reader.read(pointer, at)[0], SourceEvent::Locate { position: second });
+    ///
+    /// reader.read(Message::RealTime(RealTime::Continue), at);
+    /// let events = reader.read(Message::RealTime(RealTime::TimingClock), at);
+    /// assert_eq!(events[0], SourceEvent::Start { at, position: second });
+    ///
+    /// // A pointer while it plays is not acted on.
+    /// assert!(reader.read(pointer, at).is_empty());
+    /// assert_eq!(reader.counts().ignored_pointers, 1);
+    /// ```
     pub fn read(&mut self, message: Message, at: Instant) -> ClockEvents {
         let mut events = ClockEvents::new();
         events.extend(self.on_timeout(at));
@@ -173,6 +219,27 @@ impl ClockReader {
 
     /// Returns [`SourceEvent::Lost`] if a playing source has been silent until the
     /// [`deadline`](Self::deadline) and `now` has reached it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_sync_midi::ClockReader;
+    /// use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
+    /// use tutti_sync_midi::tutti_sync::SourceEvent;
+    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    ///
+    /// let mut reader = ClockReader::new();
+    /// reader.read(Message::RealTime(RealTime::Start), Instant::from_micros(0));
+    /// for n in 0..48 {
+    ///     let at = Instant::from_micros(n * 20_000);
+    ///     reader.read(Message::RealTime(RealTime::TimingClock), at);
+    /// }
+    ///
+    /// // Four periods are 80 ms, so the least silence of 100 ms applies.
+    /// let deadline = reader.deadline().unwrap();
+    /// assert_eq!(deadline, Instant::from_micros(47 * 20_000 + 100_000));
+    /// assert_eq!(reader.on_timeout(deadline), Some(SourceEvent::Lost { at: deadline }));
+    /// ```
     pub fn on_timeout(&mut self, now: Instant) -> Option<SourceEvent> {
         let deadline = self.ticks.deadline()?;
         if !(self.ticks.on_timeout(now) && self.playing) {
