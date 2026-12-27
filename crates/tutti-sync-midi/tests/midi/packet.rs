@@ -310,18 +310,33 @@ fn a_silent_device_is_lost_before_another_takes_over() {
         }
         // The other has been playing all along, unheard.
         reader.read(start(group(1)), at(20));
-        for tick in 0..146 {
+        for tick in 0..147 {
             assert!(reader.read(clock(group(1)), at(25 + tick * 20)).is_empty());
         }
-        let events = reader.read(clock(group(1)), at(2_950));
+        let events = reader.read(clock(group(1)), at(2_965));
         assert_eq!(reader.group(), Some(group(1)), "{events:?}");
         let lost = SourceEvent::Lost { at: deadline };
         assert_eq!(events.first() == Some(&lost), !asked, "{events:?}");
-        assert!(events.len() <= 2, "{events:?}");
+        // It starts where it is by now, on its 148th clock.
+        assert_eq!(start_position(&events), beats(147.0 / 24.0), "{events:?}");
+        let next = reader.read(clock(group(1)), at(2_985));
+        assert_eq!(start_position(&next), None, "{next:?}");
     }
 }
 
-/// The most one packet gives: the loss of the device that was, and a Start with its first clock.
+/// Clocks of a stopped device take over without a start, and its own start then counts.
+#[test]
+fn a_stopped_device_that_takes_over_starts_when_it_says_so() {
+    let mut reader = playing();
+    let events = reader.read(clock(group(1)), at(3_000));
+    assert_eq!(reader.group(), Some(group(1)));
+    assert_eq!(start_position(&events), None, "{events:?}");
+    reader.read(start(group(1)), at(3_010));
+    let events = reader.read(clock(group(1)), at(3_020));
+    assert_eq!(start_position(&events), beats(0.0), "{events:?}");
+}
+
+/// The loss of the device that was comes before the Start of the other.
 #[test]
 fn a_takeover_can_give_three_events() {
     let mut reader = playing();
@@ -337,5 +352,41 @@ fn a_takeover_can_give_three_events() {
             ]
         ),
         "{events:?}"
+    );
+}
+
+/// Time code that was running unheard says where it is only every eighth piece, so its start
+/// comes some packets after it took over, once.
+#[test]
+fn running_time_code_that_takes_over_starts_where_it_is() {
+    let mut reader = PacketReader::time_code(labels(0, 0, 0, 0));
+    let piece = |on, n: u64| {
+        let cycle = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25).quarter_frames();
+        system(
+            on,
+            System::Common(Common::QuarterFrame(cycle.frames()[(n % 8) as usize])),
+        )
+    };
+    // Four pieces to a frame of 40 ms.
+    for n in 0..80 {
+        reader.read(piece(group(0), n), at(n * 10));
+    }
+    let mut starts = Vec::new();
+    for n in 80..400 {
+        let events = reader.read(piece(group(1), n), at(n * 10));
+        starts.extend(events.into_iter().filter_map(|event| match event {
+            SourceEvent::Start { at, position } => Some((at, position)),
+            _ => None,
+        }));
+    }
+    assert_eq!(reader.group(), Some(group(1)));
+    let [(at, Position::Time(time))] = starts.as_slice() else {
+        panic!("{starts:?}");
+    };
+    let seconds = at.as_micros() as f64 / 1e6;
+    assert!(seconds > 2.7, "{seconds}");
+    assert!(
+        (time.get() - seconds).abs() < 0.001,
+        "{time:?} at {seconds}"
     );
 }

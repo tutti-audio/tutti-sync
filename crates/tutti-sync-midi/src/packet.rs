@@ -4,11 +4,11 @@ use alloc::boxed::Box;
 use core::time::Duration;
 
 use tutti_midi1::system::{Common, Message as SystemMessage, QuarterFrame, RealTime};
-use tutti_sync::SourceEvent;
 use tutti_sync::arrayvec::ArrayVec;
 use tutti_sync::tutti_ump::assembler::Step;
 use tutti_sync::tutti_ump::sysex7::Assembler;
 use tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+use tutti_sync::{Position, Reading, SourceEvent};
 use tutti_universal_sysex::mtc::{self, Labels, TimeCode};
 use tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
 use tutti_universal_sysex::universal::{NonRealTime, RealTime as UniversalRealTime};
@@ -24,8 +24,8 @@ const GROUPS: usize = 16;
 /// How long the chosen group sends nothing before another takes its place.
 const SILENT: Duration = Duration::from_secs(2);
 
-/// The events of one packet, in order: at most three.
-pub type PacketEvents = ArrayVec<SourceEvent, 3>;
+/// The events of one packet, in order.
+pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 
 /// Reads the MIDI Clock or MIDI Time Code of a source off the packets of an input.
 ///
@@ -47,7 +47,8 @@ pub type PacketEvents = ArrayVec<SourceEvent, 3>;
 /// Another group takes the place of the chosen one with a Timing Clock or a Quarter Frame, once
 /// the chosen one has sent nothing the reader uses for 2 s. That is well past the silence after
 /// which a running source is taken for lost, at most 0.8 s, so a device that only skipped a few
-/// clocks keeps its place. If the loss has not been told yet, it comes out first.
+/// clocks keeps its place. If the loss has not been told yet, it comes out first. A source that
+/// was already playing then starts at the place it has reached.
 /// [`on_close`](Self::on_close), which you call when the port closes, ends the choice at once.
 ///
 /// # Examples
@@ -78,6 +79,8 @@ pub struct PacketReader {
     group: Option<Group>,
     /// When the chosen group last sent something the reader uses.
     spoke: Instant,
+    /// Whether the chosen group took over and has not said yet whether it plays.
+    has_taken_over: bool,
 }
 
 /// A reader for each group.
@@ -149,6 +152,7 @@ impl PacketReader {
             assembler: assembler(),
             group: None,
             spoke: Instant::from_micros(0),
+            has_taken_over: false,
         }
     }
 
@@ -178,6 +182,7 @@ impl PacketReader {
             events.extend(self.on_timeout(at));
             // A loss the new one had while its events did not come out is nobody's news.
             self.time_out(group, at);
+            self.has_taken_over = true;
         }
         if takes_over || self.group.is_none() && used.chooses_group() {
             self.group = Some(group);
@@ -190,13 +195,14 @@ impl PacketReader {
         let index = usize::from(group.get());
         let read: PacketEvents = match (&mut self.sources, used) {
             (SourceReaders::Clock(readers), Used::Clock(message)) => {
-                readers[index].read(message, at)
+                readers[index].read(message, at).into_iter().collect()
             }
-            (SourceReaders::TimeCode { readers, .. }, Used::QuarterFrame(piece)) => {
-                readers[index].quarter_frame(piece, at)
-            }
+            (SourceReaders::TimeCode { readers, .. }, Used::QuarterFrame(piece)) => readers[index]
+                .quarter_frame(piece, at)
+                .into_iter()
+                .collect(),
             (SourceReaders::TimeCode { readers, .. }, Used::FullMessage(time)) => {
-                readers[index].full_message(time, at)
+                readers[index].full_message(time, at).into_iter().collect()
             }
             (SourceReaders::TimeCode { readers, .. }, Used::Nak(handshake)) => readers[index]
                 .handshake(handshake, at)
@@ -206,9 +212,31 @@ impl PacketReader {
             _ => PacketEvents::new(),
         };
         if comes_out {
-            events.extend(read);
+            for event in read {
+                events.extend(self.missed_start(event));
+                events.push(event);
+            }
         }
         events
+    }
+
+    /// Returns the start of a source that took over, if `event` shows that it was playing by
+    /// then: its own start did not come out.
+    fn missed_start(&mut self, event: SourceEvent) -> Option<SourceEvent> {
+        if !self.has_taken_over {
+            return None;
+        }
+        let SourceEvent::Timing { at, reading, .. } = event else {
+            // Its own start, or a stop or a move, says where it is.
+            self.has_taken_over = false;
+            return None;
+        };
+        let position = match reading {
+            Reading::Song { beat, .. } => beat.map(Position::Song),
+            Reading::Time { time, .. } => time.map(Position::Time),
+        }?;
+        self.has_taken_over = false;
+        Some(SourceEvent::Start { at, position })
     }
 
     /// Returns what `packet` says that the reader uses, joining the System Exclusive of time
@@ -298,6 +326,7 @@ impl PacketReader {
         // The rest of a message that was cut off will not come.
         self.assembler = assembler();
         self.group = None;
+        self.has_taken_over = false;
         lost
     }
 
