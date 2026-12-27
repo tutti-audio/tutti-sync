@@ -553,3 +553,18 @@ fn a_device_that_starts_does_not_wait_for_one_that_is_lost() {
         assert_eq!(start_position(&events), beats(0.0), "{told}: {events:?}");
     }
 }
+
+/// A Start that waits for its clock is still to come when the silence before that clock makes the
+/// source that was lost a stopped one.
+#[test]
+fn a_start_after_a_loss_waits_out_a_silence() {
+    let mut reader = playing();
+    reader.read(start(group(0)), at(5_000));
+    let events = reader.read(clock(group(0)), at(7_100));
+    let stop = SourceEvent::Stop {
+        at: at(7_100),
+        position: None,
+    };
+    assert_eq!(events.first(), Some(&stop), "{events:?}");
+    assert_eq!(start_position(&events), beats(0.0), "{events:?}");
+}
