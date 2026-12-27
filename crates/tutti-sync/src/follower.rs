@@ -351,15 +351,15 @@ struct Source {
 /// passed between them, and nothing placed by the seconds since a beat moves, such as a clip at
 /// recording speed.
 ///
-/// **With a source that states beats**, that is so through stops and moves too: a beat keeps its
-/// time until the song plays it again. A clip paused and continued goes on where it was, and after
-/// a move it is where the beats moved over put it. A move back forgets the tempos from the beat
-/// moved to, and they are not replayed.
+/// **With a source that states beats**, that is so through stops and moves too. A clip paused and
+/// continued goes on where it was, and after a move it is where the beats moved over put it. A move
+/// back forgets the tempos from the beat moved to, and they are not replayed. Beats before 0 have
+/// the tempo of beat 0, so their time can change.
 ///
-/// **With a source that states a time**, your own map says where each time is. So a move goes back
-/// to your map as it is, and so does a stop. A clip then is where your song has it, as if you had
-/// moved there with no source. That includes a pause and continue at the same place: the clip
-/// does not go on where it was paused but where the song puts that place. The two differ by as
+/// **With a source that states a time**, your own map says where each time is. So a move starts
+/// from your map again, at the source's speed while it rolls, and a stop goes back to it as it is.
+/// A clip then is where your song has it. That includes a pause and continue at the same place: the
+/// clip does not go on where it was paused but where the song puts that place. The two differ by as
 /// much as the source ran off your song's speed since the clip started, 0.6 s for a minute at 1 %
 /// off.
 ///
@@ -367,17 +367,18 @@ struct Source {
 /// there, until the next correction: up to 250 ms.
 ///
 /// A map does not grow without end. Of the points the corrections added, it keeps the latest 512,
-/// 128 s or more of a locked source, and up to 512 for all that is older. There, two neighbouring
+/// 128 s or more of a locked source, and up to 512 for all that is older, or one for each point of
+/// your own map that was passed, if those are more. There, two neighbouring
 /// stretches become one that takes the same seconds, so no beat outside them moves. A beat inside
 /// moves by no more than the source strayed from a steady pace there. Over an hour that is under a
-/// millisecond for a clock that jitters by 0.07 %, 2 ms for one that jitters by 0.2 %, and 140 ms
+/// millisecond for a clock that jitters by 0.07 %, 2 ms for one that jitters by 0.2 %, and 150 ms
 /// for one whose tempo swings between 120 and 180 bpm every minute. The points of your own map
 /// stay as they are.
 ///
-/// Read the tempo ahead as [`tempo_at`](TempoMap::tempo_at) the playhead. A following transport's
-/// tempo is not constant: [`constant_tempo`](TempoMap::constant_tempo) is `None` once there is a
-/// past. So a node that rests while the tempo is constant, such as a synced LFO or delay, works
-/// all the time.
+/// Read the tempo ahead as [`tempo_at`](TempoMap::tempo_at) the playhead. While a past is
+/// kept, the tempo is not constant and [`constant_tempo`](TempoMap::constant_tempo) is `None`. So a
+/// node that rests while the tempo is constant, such as a synced LFO or delay, works for as long as
+/// the transport plays.
 ///
 /// # Where the commands go
 ///
