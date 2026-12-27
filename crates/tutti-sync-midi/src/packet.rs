@@ -1,0 +1,362 @@
+//! Reads a source off the packets of an input.
+
+use alloc::boxed::Box;
+use core::time::Duration;
+
+use tutti_midi1::system::{Common, Message as SystemMessage, QuarterFrame, RealTime};
+use tutti_sync::SourceEvent;
+use tutti_sync::arrayvec::ArrayVec;
+use tutti_sync::tutti_ump::assembler::Step;
+use tutti_sync::tutti_ump::sysex7::Assembler;
+use tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+use tutti_universal_sysex::mtc::{self, Labels, TimeCode};
+use tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
+use tutti_universal_sysex::universal::{NonRealTime, RealTime as UniversalRealTime};
+use tutti_universal_sysex::{Read, Universal};
+
+use crate::clock::ClockReader;
+use crate::mtc::MtcReader;
+
+/// The longest System Exclusive message time code is read from: a Full Message has 8 bytes.
+const LONGEST: usize = 16;
+/// The groups a connection has, each with a source of its own.
+const GROUPS: usize = 16;
+/// How long the chosen group sends nothing before another takes its place.
+const SILENT: Duration = Duration::from_secs(2);
+
+/// The events of one packet, in order: at most three.
+pub type PacketEvents = ArrayVec<SourceEvent, 3>;
+
+/// Reads the MIDI Clock or MIDI Time Code of a source off the packets of an input.
+///
+/// It is a [`ClockReader`] or an [`MtcReader`] with the work of getting at their messages done:
+/// give it every packet of the input with the time it arrived, and pass the [`SourceEvent`]s it
+/// returns to a [`Follower`](tutti_sync::Follower). Call [`on_timeout`](Self::on_timeout) at
+/// [`deadline`](Self::deadline) to notice a source that has gone silent.
+///
+/// # One group
+///
+/// A *group* is one of the 16 streams of a connection, and each may have a clock of its own. The
+/// reader reads all of them apart, so nothing one group sends changes what was read of another,
+/// and passes on the events of one.
+///
+/// A group is chosen by its first Timing Clock, or for time code its first Quarter Frame. Until
+/// then the events of every group come out, such as a move of a stopped source. From then on only
+/// those of the chosen group do.
+///
+/// Another group takes the place of the chosen one with a Timing Clock or a Quarter Frame, once
+/// the chosen one has sent nothing the reader uses for 2 s. That is well past the silence after
+/// which a running source is taken for lost, at most 0.8 s, so a device that only skipped a few
+/// clocks keeps its place. If the loss has not been told yet, it comes out first.
+/// [`on_close`](Self::on_close), which you call when the port closes, ends the choice at once.
+///
+/// # Examples
+///
+/// The clock of a drum machine on group 1, beside another on group 2:
+///
+/// ```
+/// use tutti_sync_midi::PacketReader;
+/// use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+/// use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
+///
+/// let mut reader = PacketReader::midi_clock();
+/// let packet = |group, message| Ump::from(Message::System(group, System::RealTime(message)));
+/// let (first, other) = (Group::MIN, Group::new(1).unwrap());
+///
+/// let at = Instant::from_micros(1_000);
+/// reader.read(packet(first, RealTime::Start), at);
+/// assert!(!reader.read(packet(first, RealTime::TimingClock), at).is_empty());
+/// assert_eq!(reader.group(), Some(first));
+/// assert!(reader.read(packet(other, RealTime::TimingClock), at).is_empty());
+/// ```
+#[derive(Debug)]
+pub struct PacketReader {
+    sources: SourceReaders,
+    /// Joins the packets of a Full Message or a NAK. Each group has room of its own.
+    assembler: Assembler<[u8; LONGEST * GROUPS]>,
+    /// The chosen group.
+    group: Option<Group>,
+    /// When the chosen group last sent something the reader uses.
+    spoke: Instant,
+}
+
+/// A reader for each group.
+#[derive(Debug)]
+enum SourceReaders {
+    Clock(Box<[ClockReader]>),
+    TimeCode {
+        start: Labels,
+        readers: Box<[MtcReader]>,
+    },
+}
+
+/// What a packet says that a reader uses.
+#[derive(Clone, Copy)]
+enum Used {
+    Clock(SystemMessage),
+    QuarterFrame(QuarterFrame),
+    FullMessage(TimeCode),
+    Nak(Handshake),
+}
+
+impl Used {
+    /// Whether the source that sends this is running, so that its group can be chosen.
+    fn chooses_group(self) -> bool {
+        matches!(
+            self,
+            Self::Clock(SystemMessage::RealTime(RealTime::TimingClock)) | Self::QuarterFrame(_)
+        )
+    }
+}
+
+/// An assembler with nothing joined.
+fn assembler() -> Assembler<[u8; LONGEST * GROUPS]> {
+    Assembler::new([0; LONGEST * GROUPS], LONGEST, GROUPS)
+        .expect("sixteen messages of sixteen bytes fit in 256")
+}
+
+impl PacketReader {
+    /// Creates a reader of MIDI Clock.
+    ///
+    /// See [`PacketReader`] for an example.
+    #[must_use]
+    pub fn midi_clock() -> Self {
+        let readers = (0..GROUPS).map(|_| ClockReader::new()).collect();
+        Self::with(SourceReaders::Clock(readers))
+    }
+
+    /// Creates a reader of MIDI Time Code, whose time `start` is where the song begins.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_sync_midi::PacketReader;
+    /// use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
+    ///
+    /// let start = Labels { hours: 1, minutes: 0, seconds: 0, frames: 0 };
+    /// let reader = PacketReader::time_code(start);
+    /// assert_eq!(reader.group(), None);
+    /// ```
+    #[must_use]
+    pub fn time_code(start: Labels) -> Self {
+        let readers = (0..GROUPS).map(|_| MtcReader::new(start)).collect();
+        Self::with(SourceReaders::TimeCode { start, readers })
+    }
+
+    fn with(sources: SourceReaders) -> Self {
+        Self {
+            sources,
+            assembler: assembler(),
+            group: None,
+            spoke: Instant::from_micros(0),
+        }
+    }
+
+    /// Takes a packet of the input, which arrived at `at`, and returns what it says of the
+    /// source.
+    ///
+    /// A packet of a group whose events [do not come out](Self#one-group), or one that the source
+    /// does not send, says nothing. A silence of the chosen group that had lasted too long by
+    /// `at` comes first, as [`on_timeout`](Self::on_timeout) gives it, but only with a packet
+    /// the reader uses.
+    ///
+    /// See [`PacketReader`] for an example.
+    pub fn read(&mut self, packet: Ump, at: Instant) -> PacketEvents {
+        let mut events = PacketEvents::new();
+        let Some(group) = packet.group() else {
+            return events;
+        };
+        let Some(used) = self.used(packet) else {
+            return events;
+        };
+        let takes_over = self.group.is_some_and(|chosen| {
+            chosen != group
+                && used.chooses_group()
+                && at.as_micros().saturating_sub(self.spoke.as_micros()) >= micros(SILENT)
+        });
+        if takes_over {
+            events.extend(self.on_timeout(at));
+            // A loss the new one had while its events did not come out is nobody's news.
+            self.time_out(group, at);
+        }
+        if takes_over || self.group.is_none() && used.chooses_group() {
+            self.group = Some(group);
+        }
+        let comes_out = self.group.is_none_or(|chosen| chosen == group);
+        if comes_out {
+            self.spoke = at;
+        }
+        // Every group's reader takes its own, chosen or not.
+        let index = usize::from(group.get());
+        let read: PacketEvents = match (&mut self.sources, used) {
+            (SourceReaders::Clock(readers), Used::Clock(message)) => {
+                readers[index].read(message, at)
+            }
+            (SourceReaders::TimeCode { readers, .. }, Used::QuarterFrame(piece)) => {
+                readers[index].quarter_frame(piece, at)
+            }
+            (SourceReaders::TimeCode { readers, .. }, Used::FullMessage(time)) => {
+                readers[index].full_message(time, at)
+            }
+            (SourceReaders::TimeCode { readers, .. }, Used::Nak(handshake)) => readers[index]
+                .handshake(handshake, at)
+                .into_iter()
+                .collect(),
+            // `used` gives each reader only its own.
+            _ => PacketEvents::new(),
+        };
+        if comes_out {
+            events.extend(read);
+        }
+        events
+    }
+
+    /// Returns what `packet` says that the reader uses, joining the System Exclusive of time
+    /// code as it goes.
+    fn used(&mut self, packet: Ump) -> Option<Used> {
+        let message = packet.decode();
+        match self.sources {
+            SourceReaders::Clock(_) => match message {
+                Ok(Message::System(_, message)) if is_clock_message(message) => {
+                    Some(Used::Clock(message))
+                }
+                _ => None,
+            },
+            SourceReaders::TimeCode { .. } => {
+                if let Ok(Message::System(_, message)) = message {
+                    let SystemMessage::Common(Common::QuarterFrame(piece)) = message else {
+                        return None;
+                    };
+                    return Some(Used::QuarterFrame(piece));
+                }
+                let Step::Complete(payload) = self.assembler.push(packet) else {
+                    return None;
+                };
+                let Read::Universal(addressed) = tutti_universal_sysex::read(payload) else {
+                    return None;
+                };
+                match addressed.message {
+                    Universal::RealTime(UniversalRealTime::MidiTimeCode(
+                        mtc::Message::FullMessage(time),
+                    )) => Some(Used::FullMessage(time)),
+                    Universal::NonRealTime(NonRealTime::SampleDump(
+                        sample_dump::Message::Handshake(handshake),
+                    )) if handshake.flag == HandshakeFlag::Nak => Some(Used::Nak(handshake)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Returns the chosen [group](Self#one-group), or `None` until one has sent a Timing Clock
+    /// or a Quarter Frame.
+    ///
+    /// See [`PacketReader`] for an example.
+    #[must_use]
+    pub const fn group(&self) -> Option<Group> {
+        self.group
+    }
+
+    /// Takes note that the port closed at `at`. A source that was running is lost at once, and
+    /// the reader is then as new: whatever opens the port again is read from the start.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_sync_midi::PacketReader;
+    /// use tutti_sync_midi::tutti_sync::SourceEvent;
+    /// use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+    /// use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
+    ///
+    /// let mut reader = PacketReader::midi_clock();
+    /// let packet = |message| Ump::from(Message::System(Group::MIN, System::RealTime(message)));
+    /// reader.read(packet(RealTime::Start), Instant::from_micros(0));
+    /// for tick in 0..24 {
+    ///     reader.read(packet(RealTime::TimingClock), Instant::from_micros(tick * 20_000));
+    /// }
+    ///
+    /// let at = Instant::from_micros(470_000);
+    /// assert_eq!(reader.on_close(at), Some(SourceEvent::Lost { at }));
+    /// assert_eq!(reader.group(), None);
+    /// assert_eq!(reader.on_close(at), None);
+    /// ```
+    pub fn on_close(&mut self, at: Instant) -> Option<SourceEvent> {
+        // Only a source that runs is lost when its silence has lasted: a standing one is not.
+        let lost = self.deadline().and_then(|deadline| {
+            let after = Instant::from_micros(deadline.as_micros().saturating_add(1));
+            let lost = self.on_timeout(after)?;
+            matches!(lost, SourceEvent::Lost { .. }).then(|| SourceEvent::Lost {
+                at: at.min(deadline),
+            })
+        });
+        match &mut self.sources {
+            SourceReaders::Clock(readers) => readers.fill_with(ClockReader::new),
+            SourceReaders::TimeCode { start, readers } => {
+                readers.fill_with(|| MtcReader::new(*start));
+            }
+        }
+        // The rest of a message that was cut off will not come.
+        self.assembler = assembler();
+        self.group = None;
+        lost
+    }
+
+    /// Takes the chosen source for lost if it has been silent too long by `now`. See
+    /// [`ClockReader::on_timeout`] and [`MtcReader::on_timeout`].
+    ///
+    /// # Examples
+    ///
+    /// Nothing is lost before anything was read:
+    ///
+    /// ```
+    /// use tutti_sync_midi::PacketReader;
+    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    ///
+    /// let mut reader = PacketReader::midi_clock();
+    /// assert_eq!(reader.on_timeout(Instant::from_micros(10_000_000)), None);
+    /// assert_eq!(reader.deadline(), None);
+    /// ```
+    pub fn on_timeout(&mut self, now: Instant) -> Option<SourceEvent> {
+        self.time_out(self.group?, now)
+    }
+
+    fn time_out(&mut self, group: Group, now: Instant) -> Option<SourceEvent> {
+        let index = usize::from(group.get());
+        match &mut self.sources {
+            SourceReaders::Clock(readers) => readers[index].on_timeout(now),
+            SourceReaders::TimeCode { readers, .. } => readers[index].on_timeout(now),
+        }
+    }
+
+    /// Returns when [`on_timeout`](Self::on_timeout) is due, or `None` while no silence would
+    /// say anything.
+    ///
+    /// See [`on_timeout`](Self::on_timeout) for an example.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        let index = usize::from(self.group?.get());
+        match &self.sources {
+            SourceReaders::Clock(readers) => readers[index].deadline(),
+            SourceReaders::TimeCode { readers, .. } => readers[index].deadline(),
+        }
+    }
+}
+
+/// The whole microseconds of `duration`.
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Whether a [`ClockReader`] acts on `message`.
+fn is_clock_message(message: SystemMessage) -> bool {
+    matches!(
+        message,
+        SystemMessage::RealTime(
+            RealTime::TimingClock
+                | RealTime::Start
+                | RealTime::Continue
+                | RealTime::Stop
+                | RealTime::Reset
+        ) | SystemMessage::Common(Common::SongPositionPointer(_))
+    )
+}

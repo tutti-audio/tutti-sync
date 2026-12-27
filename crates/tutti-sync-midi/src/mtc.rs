@@ -308,6 +308,9 @@ pub struct MtcReader {
 impl MtcReader {
     /// Creates a reader whose time is counted from the time code `origin`, the one at beat 0.
     ///
+    /// Numbers of `origin` out of range are taken in: hours, minutes and seconds are clamped,
+    /// frames counted on.
+    ///
     /// See [`MtcReader`] for an example.
     #[must_use]
     pub fn new(origin: Labels) -> Self {
@@ -330,6 +333,9 @@ impl MtcReader {
     }
 
     /// Changes the time code at beat 0, which the events from now on are counted from.
+    ///
+    /// Numbers of `origin` out of range are taken in: hours, minutes and seconds are clamped,
+    /// frames counted on.
     ///
     /// # Examples
     ///

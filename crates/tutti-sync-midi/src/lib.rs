@@ -46,39 +46,30 @@
 //!
 //! # Following a source in an app
 //!
-//! A whole app side, for MIDI Clock or time code. It passes each message on as it arrives, and
+//! A whole app side, for MIDI Clock or time code. It passes each packet on as it arrives, and
 //! calls `block` before it renders each block of audio:
 //!
 //! ```
-//! use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
+//! use tutti_sync_midi::PacketReader;
+//! use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Playback, Transport};
-//! use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+//! use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
 //! use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-//! use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard, SourceEvent};
-//! use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
-//! use tutti_sync_midi::{ClockReader, MtcReader};
-//!
-//! /// Reads the source the user chose to follow.
-//! enum Reader {
-//!     Clock(ClockReader),
-//!     TimeCode(MtcReader),
-//! }
+//! use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard};
 //!
 //! struct Following {
-//!     reader: Reader,
+//!     reader: PacketReader,
 //!     follower: Follower,
 //!     /// The app's transport.
 //!     machine: Machine,
 //! }
 //!
 //! impl Following {
-//!     fn new(reader: Reader, transport: Transport) -> Self {
-//!         let settings = match reader {
-//!             Reader::Clock(_) => FollowSettings::MIDI_CLOCK,
-//!             Reader::TimeCode(_) => FollowSettings::TIME_CODE,
-//!         };
+//!     /// `reader` is `PacketReader::midi_clock()` or `PacketReader::time_code(start)`,
+//!     /// with the settings that go with it.
+//!     fn new(reader: PacketReader, settings: FollowSettings, transport: Transport) -> Self {
 //!         Self {
 //!             reader,
 //!             follower: Follower::new(settings),
@@ -86,29 +77,9 @@
 //!         }
 //!     }
 //!
-//!     /// Takes a System message of the input, which arrived at `at`.
-//!     fn input(&mut self, message: Message, at: Instant) {
-//!         let events = match (&mut self.reader, message) {
-//!             (Reader::Clock(clock), message) => clock.read(message, at),
-//!             (Reader::TimeCode(code), Message::Common(Common::QuarterFrame(piece))) => {
-//!                 code.quarter_frame(piece, at)
-//!             }
-//!             // A time code source also sends Full Messages, which are System Exclusive:
-//!             // read one with `tutti_universal_sysex::read` and give it to `full_message`.
-//!             (Reader::TimeCode(_), _) => return,
-//!         };
-//!         for event in events {
-//!             self.follower.source(event);
-//!         }
-//!     }
-//!
-//!     /// Takes a source that has gone silent for lost.
-//!     fn on_timeout(&mut self, now: Instant) {
-//!         let event: Option<SourceEvent> = match &mut self.reader {
-//!             Reader::Clock(clock) => clock.on_timeout(now),
-//!             Reader::TimeCode(code) => code.on_timeout(now),
-//!         };
-//!         if let Some(event) = event {
+//!     /// Takes a packet of the input, which arrived at `at`.
+//!     fn input(&mut self, packet: Ump, at: Instant) {
+//!         for event in self.reader.read(packet, at) {
 //!             self.follower.source(event);
 //!         }
 //!     }
@@ -116,7 +87,10 @@
 //!     /// Before the block that starts at `next_block` is rendered. `heard` pairs a frame of the
 //!     /// output with the time it is heard, on the input's clock; `latency` is the graph's.
 //!     fn block(&mut self, now: Instant, heard: Heard, next_block: Frame, latency: Samples) {
-//!         self.on_timeout(now);
+//!         // A source that has gone silent is lost.
+//!         if let Some(event) = self.reader.on_timeout(now) {
+//!             self.follower.source(event);
+//!         }
 //!         let commands = self
 //!             .follower
 //!             .step(self.machine.transport(), heard, next_block, latency);
@@ -143,19 +117,18 @@
 //!     SampleRate::HZ_48000,
 //!     Samples::new(BLOCK as usize),
 //! );
-//! let mut following = Following::new(Reader::Clock(ClockReader::new()), transport);
-//! # // Time code is taken the same way.
-//! # let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
-//! # let _ = Reader::TimeCode(MtcReader::new(midnight));
+//! let reader = PacketReader::midi_clock();
+//! let mut following = Following::new(reader, FollowSettings::MIDI_CLOCK, transport);
 //!
-//! following.input(Message::RealTime(RealTime::Start), Instant::from_micros(0));
+//! let packet = |message| Ump::from(Message::System(Group::MIN, System::RealTime(message)));
+//! following.input(packet(RealTime::Start), Instant::from_micros(0));
 //! let mut clock = 0;
 //! for block in 0..300 {
 //!     let now = Instant::from_micros(block * 10_000);
 //!     // 24 Timing Clocks a quarter note: one each 20 833 µs at 120 bpm.
 //!     while clock * 20_833 <= block * 10_000 {
 //!         let at = Instant::from_micros(clock * 20_833);
-//!         following.input(Message::RealTime(RealTime::TimingClock), at);
+//!         following.input(packet(RealTime::TimingClock), at);
 //!         clock += 1;
 //!     }
 //!     let next_block = Frame::new(block * BLOCK);
@@ -173,9 +146,12 @@
 //!
 //! # Which type do you need?
 //!
-//! **For MIDI Clock**, use a [`ClockReader`].
+//! **To follow what a port sends**, as packets, use a [`PacketReader`]. It reads MIDI Clock or
+//! time code, and keeps to one group.
 //!
-//! **For MIDI Time Code**, use an [`MtcReader`].
+//! **For MIDI Clock you have taken out of its packets**, use a [`ClockReader`].
+//!
+//! **For MIDI Time Code you have taken out of its packets**, use an [`MtcReader`].
 //!
 //! **For the buttons of a controller** that uses MIDI Machine Control, use an [`MmcReader`]. To
 //! send such commands to the device you follow, use [`mmc_commands`].
@@ -191,10 +167,13 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+extern crate alloc;
+
 mod clock;
 mod mmc;
 mod mtc;
 mod origin;
+mod packet;
 
 pub use tutti_midi1;
 pub use tutti_sync;
@@ -203,6 +182,7 @@ pub use tutti_universal_sysex;
 pub use clock::{ClockCounts, ClockEvents, ClockReader};
 pub use mmc::{MmcReader, MmcRequest, MmcRequests, mmc_commands};
 pub use mtc::{MtcCounts, MtcEvents, MtcReader};
+pub use packet::{PacketEvents, PacketReader};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

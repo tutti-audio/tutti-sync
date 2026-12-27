@@ -41,6 +41,7 @@ fn main() {
 }
 ```
 
+`PacketReader` does the same from the packets of an input, and follows one of its groups.
 `cargo doc --open -p tutti-sync-midi` shows every type and a whole app side. The crate is
 `no_std`. It opens no MIDI port: your program passes in each message.
 

@@ -563,6 +563,9 @@ dependencies = [
 name = "tutti-midi-set"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f971c440e8c5b229c47446e01cf4187564dc42ff#f971c440e8c5b229c47446e01cf4187564dc42ff"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "tutti-midi1"
@@ -571,6 +574,7 @@ source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f971c440e8c5b22
 dependencies = [
  "bytemuck",
  "libm",
+ "serde",
  "thiserror",
  "tutti-midi-set",
  "tutti-music",
@@ -583,6 +587,7 @@ version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=c0a9542c92841c351a762ac4931d39a9cc3d3a05#c0a9542c92841c351a762ac4931d39a9cc3d3a05"
 dependencies = [
  "libm",
+ "serde",
  "thiserror",
  "tutti-units",
 ]
@@ -746,6 +751,7 @@ source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f971c440e8c5b22
 dependencies = [
  "bytemuck",
  "libm",
+ "serde",
  "thiserror",
  "tutti-midi-set",
  "tutti-midi1",
@@ -783,6 +789,7 @@ version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=f971c440e8c5b229c47446e01cf4187564dc42ff#f971c440e8c5b229c47446e01cf4187564dc42ff"
 dependencies = [
  "bytemuck",
+ "serde",
  "thiserror",
  "tutti-midi-derive",
  "tutti-midi-set",
