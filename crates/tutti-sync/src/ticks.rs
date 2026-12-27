@@ -29,7 +29,7 @@ const fn bandwidth(hz: f64) -> PositiveHz {
 
 /// What [`Ticks`] follows: which spacings of ticks to accept, when to lock and when to give up.
 ///
-/// Use [`MIDI_CLOCK`](Self::MIDI_CLOCK) or [`MTC`](Self::MTC).
+/// Use [`MIDI_CLOCK`](Self::MIDI_CLOCK).
 ///
 /// See [`Ticks`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,16 +52,6 @@ impl TickSettings {
         min_period: 0.002,
         max_period: 0.2,
         min_silence: 0.1,
-    };
-
-    /// MIDI Time Code Quarter Frames, four to a frame: it locks after sixteen, two groups of
-    /// eight, and is lost after four periods of silence, or 50 ms if that is longer. A period
-    /// is from 4 ms to 20 ms, a speed from about half to twice.
-    pub const MTC: Self = Self {
-        lock_after: 16,
-        min_period: 0.004,
-        max_period: 0.02,
-        min_silence: 0.05,
     };
 
     fn is_period(&self, seconds: f64) -> bool {

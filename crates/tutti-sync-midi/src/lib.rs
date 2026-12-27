@@ -172,7 +172,6 @@ extern crate alloc;
 mod clock;
 mod mmc;
 mod mtc;
-mod origin;
 mod packet;
 
 pub use tutti_midi1;
@@ -181,7 +180,7 @@ pub use tutti_universal_sysex;
 
 pub use clock::{ClockCounts, ClockEvents, ClockReader};
 pub use mmc::{MmcReader, MmcRequest, MmcRequests, mmc_commands};
-pub use mtc::{MtcCounts, MtcEvents, MtcReader};
+pub use mtc::{MtcEvents, MtcReader};
 pub use packet::{PacketEvents, PacketReader};
 
 #[cfg(doctest)]

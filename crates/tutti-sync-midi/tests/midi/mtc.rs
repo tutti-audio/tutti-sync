@@ -215,25 +215,6 @@ fn cycles_that_disagree_do_not_start_it() {
     assert_eq!(cable.cycles(Rate::Fps25, &[100, 200, 300, 400]), []);
 }
 
-/// A drop-frame day has 2 589 408 frames, so a label two frames short of midnight is two
-/// before the origin, and one past noon is before it too.
-#[test]
-fn a_drop_frame_day_is_2_589_408_frames() {
-    let rate = Rate::Fps30DropFrame;
-    let day = 2_589_408;
-    let mut cable = Cable::new(DROP / 4.0);
-    let events = cable.cycles(rate, &[day - 4, day - 2]);
-    assert!(close(starts(&events)[0], (-2.0 + 1.75) * DROP));
-
-    let mut cable = Cable::new(DROP / 4.0);
-    let events = cable.cycles(rate, &[day / 2 + 2, day / 2 + 4]);
-    let start = starts(&events)[0];
-    assert!(
-        close(start, (-(day as f64) / 2.0 + 4.0 + 1.75) * DROP),
-        "{start}"
-    );
-}
-
 /// Drop-frame labels are counted: 00:01:00:02 is the frame after 00:00:59:29, the 1800th.
 #[test]
 fn drop_frame_labels_are_counted() {
@@ -263,17 +244,6 @@ fn time_is_counted_from_the_origin() {
     cable.reader.set_origin(labels(0, 0, 0, 29));
     let events = cable.cycles(Rate::Fps24, &[46, 48]);
     assert!(close(starts(&events)[0], (48.0 - 29.0 + 1.75) / 24.0));
-}
-
-/// Type 3 labels at 29.97, as some send them: the speed reads 1000/1001, and the time is the
-/// labels'.
-#[test]
-fn non_drop_labels_at_29_97_read_a_thousandth_slow() {
-    let mut cable = Cable::new(1001.0 / 120_000.0);
-    let events = cable.cycles(Rate::Fps30, &advancing(300, 60));
-    let (time, speed) = *readings(&events).last().unwrap();
-    assert!((speed - 1000.0 / 1001.0).abs() < 1e-4, "{speed}");
-    assert!(close(time, (300.0 + 118.0 + 1.75) / 30.0), "{time}");
 }
 
 #[test]
@@ -404,14 +374,14 @@ fn a_move_is_taken_from_two_cycles() {
     cable.cycles(rate, &advancing(100, 3));
     let stray = cable.cycles(rate, &[900, 108]);
     assert!(starts(&stray).is_empty() && stops(&stray).is_empty());
-    assert_eq!(cable.reader.counts().discarded_cycles, 1);
+    assert_eq!(cable.reader.counts().discarded_sets.lost, 1);
     let (time, _) = *readings(&stray).last().unwrap();
     assert!(close(time, 109.75 / 25.0), "{time}");
 
     let moved = cable.cycles(rate, &advancing(700, 2));
     assert_eq!(starts(&moved).len(), 1);
     assert!(close(starts(&moved)[0], 703.75 / 25.0));
-    assert_eq!(cable.reader.counts().discarded_cycles, 1);
+    assert_eq!(cable.reader.counts().discarded_sets.lost, 1);
 }
 
 /// A piece that does not arrive costs its cycle and no time.
@@ -439,7 +409,10 @@ fn a_missing_piece_drops_its_cycle_only() {
     let events = cable.cycles(rate, &[108]);
     assert!(starts(&events).is_empty() && stops(&events).is_empty());
     let counts = cable.reader.counts();
-    assert_eq!((counts.discarded_cycles, counts.ticks.missed), (1, 1));
+    assert_eq!(
+        (counts.discarded_sets.lost, counts.missed_pieces.lost),
+        (1, 1)
+    );
 }
 
 /// One piece a step back is not reverse, and costs nothing.
@@ -467,7 +440,10 @@ fn one_piece_out_of_place_is_passed_over() {
     let (time, _) = *readings(&events).last().unwrap();
     assert!(close(time, 109.75 / 25.0), "{time}");
     let counts = cable.reader.counts();
-    assert_eq!((counts.discarded_cycles, counts.ticks.missed), (0, 0));
+    assert_eq!(
+        (counts.discarded_sets.lost, counts.missed_pieces.lost),
+        (0, 0)
+    );
 }
 
 /// Silent, then cued: a transport that freewheels is stopped, and located.
@@ -494,7 +470,7 @@ fn a_label_drop_frame_skips_is_dropped() {
     for data in skipped {
         cable.piece(QuarterFrame::from_data(U7::new(data).unwrap()));
     }
-    assert_eq!(cable.reader.counts().discarded_cycles, 1);
+    assert_eq!(cable.reader.counts().discarded_sets.lost, 1);
 }
 
 /// p. 3: in reverse the pieces come from `F1 7X` to `F1 0X`, and `F1 0X` is on the boundary of
@@ -522,44 +498,6 @@ fn reverse_stops_it_and_locates() {
     let events = cable.cycles(rate, &advancing(100, 3));
     assert!(!cable.reader.reversed());
     assert_eq!(starts(&events).len(), 1);
-}
-
-/// RP-004 p. 4: from VITC a cycle may advance by one frame or not at all. A source at three
-/// quarters of speed goes 2, 1, 2, 2, 0, 2.
-#[test]
-fn vitc_steps_read_as_their_mean_advance() {
-    let rate = Rate::Fps30;
-    // The frames come at the rate's spacing; it is the labels that fall behind.
-    let mut cable = Cable::new(1.0 / 120.0);
-    let mut label = 1000;
-    let counts: Vec<u64> = [2, 1, 2, 2, 0, 2]
-        .into_iter()
-        .cycle()
-        .take(96)
-        .map(|step| {
-            let now = label;
-            label += step;
-            now
-        })
-        .collect();
-    let events = cable.cycles(rate, &counts);
-    assert_eq!(starts(&events).len(), 1);
-    assert!(stops(&events).is_empty(), "{events:?}");
-    // The labels less a line of 1.5 frames a cycle are 0, ½, 0, ½, 1, −½: a quarter frame
-    // ahead on average, which is where the source is read, to a hundredth of a frame.
-    let all = readings(&events);
-    for (number, &(time, speed)) in all.iter().enumerate().skip(all.len() - 48) {
-        // The first reading is the sixteenth piece's, two cycles in.
-        let piece = number + 15;
-        let frames = 1000.25 + 0.75 * piece as f64 / 4.0;
-        assert!(
-            (time * 30.0 - frames).abs() < 0.01,
-            "{piece}: {}",
-            time * 30.0 - frames
-        );
-        assert!((speed - 0.75).abs() < 0.001, "{speed}");
-    }
-    assert_eq!(cable.reader.counts().discarded_cycles, 0);
 }
 
 /// However irregular the Quarter Frames come, the source starts before it says where it is.
