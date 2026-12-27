@@ -25,6 +25,11 @@ pub(crate) fn bpm(bpm: f64) -> Bpm {
     Bpm::new(bpm).unwrap()
 }
 
+/// The tempo `map` ends on: that of everything ahead of the last correction.
+pub(crate) fn ahead(map: &TempoMap) -> f64 {
+    map.points().last().unwrap().tempo.get()
+}
+
 /// A source that rolls from `started`, a time of the input, at `tempo` bpm.
 #[derive(Clone, Copy)]
 pub(crate) struct Source {

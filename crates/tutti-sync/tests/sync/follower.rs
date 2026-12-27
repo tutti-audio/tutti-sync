@@ -1,5 +1,5 @@
 use crate::common::at;
-use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, bpm};
+use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, ahead, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{At, Command, LoopRegion, PlayState, Playback, StopMode};
 use tutti_sync::tutti_units::{Beat, Frame, Samples, Seconds};
@@ -34,7 +34,7 @@ fn region() -> LoopRegion {
 
 fn tempo_sent(commands: &[Command]) -> Option<f64> {
     commands.iter().find_map(|command| match command {
-        Command::Tempo { map, .. } => map.constant_tempo().map(|bpm| bpm.get()),
+        Command::Tempo { map, .. } => Some(ahead(map)),
         _ => None,
     })
 }
@@ -266,8 +266,14 @@ fn a_stop_pauses_on_the_source_position() {
     };
     let at = At::Frame(rig.target());
     let commands = rig.step(&[stop]);
+    // The beats after 16 are to play at the tempo now, not at what corrections gave them.
+    let sent = commands.iter().find_map(|command| match command {
+        Command::Tempo { map, .. } => Some(map.tempo_at(Beat::new(16.0))),
+        _ => None,
+    });
+    assert_eq!(sent, Some(bpm(120.0)));
     assert_eq!(
-        commands.as_slice(),
+        commands[1..],
         [
             Command::Stop {
                 at,
@@ -296,10 +302,8 @@ fn a_stop_pauses_on_the_source_position() {
     rig.step(&[idle]);
     idle_blocks(&mut rig);
     assert!(!rig.playing());
-    assert_eq!(
-        rig.machine.transport().tempo_map().constant_tempo(),
-        Some(bpm(90.0))
-    );
+    let map = rig.machine.transport().tempo_map();
+    assert_eq!(map.tempo_at(Beat::new(16.0)), bpm(90.0));
 }
 
 /// Thirty blocks with no events.
@@ -616,13 +620,7 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
     assert!(!seeks(&rig.follow(&source)));
     rig.roll(&source, 100);
     // The source's 90 bpm, within the 2 % of the correction.
-    let heard = rig
-        .machine
-        .transport()
-        .tempo_map()
-        .constant_tempo()
-        .unwrap()
-        .get();
+    let heard = ahead(rig.machine.transport().tempo_map());
     assert!((heard - 90.0).abs() <= 1.8 + 1e-9, "{heard}");
 
     let commands = rig.follower.clone().unfollow();

@@ -1,8 +1,9 @@
 use crate::event::{Position, Reading, SourceEvent};
+use crate::history::{Past, is_near};
 use crate::trim::Trim;
 use arrayvec::ArrayVec;
 use core::time::Duration;
-use tutti_timeline::tutti_tempo::{TempoMap, Transition};
+use tutti_timeline::tutti_tempo::TempoMap;
 use tutti_timeline::{At, Command, LoopRegion, Playback, StopMode, Transport};
 use tutti_ump::Instant;
 use tutti_units::{Beat, Bpm, Frame, PlaybackRate, Samples, Seconds};
@@ -13,8 +14,6 @@ const INTERVAL: f64 = 0.25;
 const SLIP_BEATS: f64 = 0.25;
 /// How long the error must stay past [`SLIP_BEATS`], in seconds of [`Heard::at`].
 const SLIP_SECONDS: f64 = 0.5;
-/// The least change of tempo worth a command, in beats per minute.
-const TEMPO_STEP: f64 = 0.01;
 
 /// The commands of one call, in the order to give them to the
 /// [`Machine`](tutti_timeline::Machine), which runs the transport.
@@ -196,11 +195,31 @@ pub struct Status {
     pub slips: u64,
 }
 
-/// What the app had, to give back.
-#[derive(Clone, Debug)]
-struct Kept {
-    tempo: TempoMap,
-    loop_region: Option<LoopRegion>,
+/// Your program's own tempo map and loop, which a follower takes over and gives back.
+///
+/// Give it with [`Follower::with_app`] when the transport may not have them yet, and read it with
+/// [`Follower::app`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_sync::{AppTransport, FollowSettings, Follower};
+/// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+/// use tutti_sync::tutti_units::Bpm;
+///
+/// let app = AppTransport {
+///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
+///     loop_region: None,
+/// };
+/// let follower = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+/// assert_eq!(follower.app(), Some(&app));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppTransport {
+    /// The tempo map: the tempo at each beat of the song.
+    pub tempo_map: TempoMap,
+    /// The loop, if one is on.
+    pub loop_region: Option<LoopRegion>,
 }
 
 /// A position the transport is to be brought to while it does not roll.
@@ -310,11 +329,12 @@ struct Source {
 ///
 /// # Sources that state a time
 ///
-/// A source that states beats (MIDI Clock) sets the tempo: the transport gets a constant map at it.
+/// A source that states beats (MIDI Clock) sets the tempo: the transport goes at a constant one,
+/// its own.
 ///
 /// One that states a time (a time code) says only where in the song it is, so your own tempo map
-/// stays. The beat is the map's beat at that time. The transport gets that map with
-/// [`TempoMap::scaled`](TempoMap::scaled) by the source's speed and the correction.
+/// stays. The beat is the map's beat at that time. From the playhead on, the transport gets that
+/// map with [`TempoMap::scaled`](TempoMap::scaled) by the source's speed and the correction.
 ///
 /// Where that would take a tempo of the map out of range, the map is given as it is and the
 /// quarter-beat rule keeps the position. A time source runs only while it plays. So a reading of it
@@ -323,6 +343,42 @@ struct Source {
 ///
 /// A transport that follows is not one to send time code from, since the seconds of the map it has
 /// are not those of your song. A program that has to pass time code on passes on what it receives.
+///
+/// # What has been played stays
+///
+/// A correction changes the tempo from the frame it takes effect, and leaves the map before the
+/// playhead as it was played. So the seconds between two beats already played stay the time that
+/// passed between them, and nothing placed by the seconds since a beat moves, such as a clip at
+/// recording speed.
+///
+/// **With a source that states beats**, that is so through stops and moves too. A clip paused and
+/// continued goes on where it was, and after a move it is where the beats moved over put it. A move
+/// back forgets the tempos from the beat moved to, and they are not replayed. Beats before 0 have
+/// the tempo of beat 0, so their time can change.
+///
+/// **With a source that states a time**, your own map says where each time is. So a move starts
+/// from your map again, at the source's speed while it rolls, and a stop goes back to it as it is.
+/// A clip then is where your song has it. That includes a pause and continue at the same place: the
+/// clip does not go on where it was paused but where the song puts that place. The two differ by as
+/// much as the source ran off your song's speed since the clip started, 0.6 s for a minute at 1 %
+/// off.
+///
+/// While armed, your own loop plays on. After a wrap, the loop's start plays at the tempo it had
+/// there, until the next correction: up to 250 ms.
+///
+/// A map does not grow without end. Of the points the corrections added, it keeps the latest 512,
+/// 128 s or more of a locked source, and up to 512 for all that is older, or one for each point of
+/// your own map that was passed, if those are more. There, two neighbouring
+/// stretches become one that takes the same seconds, so no beat outside them moves. A beat inside
+/// moves by no more than the source strayed from a steady pace there. Over an hour that is under a
+/// millisecond for a clock that jitters by 0.07 %, 2 ms for one that jitters by 0.2 %, and 150 ms
+/// for one whose tempo swings between 120 and 180 bpm every minute. The points of your own map
+/// stay as they are.
+///
+/// Read the tempo ahead as [`tempo_at`](TempoMap::tempo_at) the playhead. While a past is
+/// kept, the tempo is not constant and [`constant_tempo`](TempoMap::constant_tempo) is `None`. So a
+/// node that rests while the tempo is constant, such as a synced LFO or delay, works for as long as
+/// the transport plays.
 ///
 /// # Where the commands go
 ///
@@ -354,7 +410,11 @@ pub struct Follower {
     remap: bool,
     /// An event has changed what is wanted: act though a command is pending.
     fresh: bool,
-    kept: Option<Kept>,
+    kept: Option<AppTransport>,
+    /// What corrections have left of the map's past.
+    past: Past,
+    /// Whether a tempo map of this follower's has gone to the transport.
+    paced: bool,
     /// Whether the source has owned the position, which turns the loop off.
     took_position: bool,
     /// The frame of the latest commands, and whether the transport rolls after them.
@@ -388,6 +448,8 @@ impl Follower {
             remap: false,
             fresh: false,
             kept: None,
+            past: Past::default(),
+            paced: false,
             took_position: false,
             issued: None,
             will_roll: false,
@@ -563,7 +625,7 @@ impl Follower {
         );
         let transport = transport.at(target);
         let kept = self.take_kept(transport);
-        let map = &kept.tempo;
+        let map = &kept.tempo_map;
         let rate = transport.sample_rate().get();
         // The instant the frame `target` is heard, less the instant `since`, in seconds.
         let until_heard = |since: Instant| {
@@ -764,6 +826,19 @@ impl Follower {
             }
         }
 
+        let seek_to = position.iter().find_map(|command| match command {
+            Command::Seek { to, .. } => Some(*to),
+            _ => None,
+        });
+        // A move back would play again the tempos corrections gave the first time.
+        if seek_to.is_some() && tempo.is_none() && self.paced {
+            let here = transport.position_at(target).tempo;
+            tempo = self
+                .source
+                .pace(map, 0.0, will_roll)
+                .or_else(|| Some(TempoMap::constant(here)));
+        }
+
         let mut commands = Commands::new();
         let took = !position.is_empty();
         let newly = took && !self.took_position;
@@ -771,10 +846,26 @@ impl Follower {
         if transport.loop_region().is_some() && (newly || (self.took_position && !pending)) {
             commands.push(Command::Loop { region: None, at });
         }
-        if let Some(map) = tempo
-            && !is_near(transport.tempo_map(), &map)
+        // Where the transport is when these commands take effect.
+        let playhead = seek_to.unwrap_or_else(|| transport.position_at(target).beat);
+        let playhead = Beat::new(playhead.get().max(0.0));
+        // A time source says where a time is by the app's map, so a move or a stop goes back to
+        // that map whole. A source that states beats says nothing of the past, which stays.
+        let starts_anew = self.source.timed && (seek_to.is_some() || !rolls);
+        let compare_from = if starts_anew { Beat::ZERO } else { playhead };
+        if let Some(next) = tempo
+            && !is_near(transport.tempo_map(), &next, compare_from)
         {
-            commands.push(Command::Tempo { map, at });
+            let map = if starts_anew {
+                self.past.clear();
+                Some(next)
+            } else {
+                self.past.join(transport.tempo_map(), playhead, &next)
+            };
+            if let Some(map) = map {
+                self.paced = true;
+                commands.push(Command::Tempo { map, at });
+            }
         }
         commands.extend(position);
         if !commands.is_empty() {
@@ -824,7 +915,7 @@ impl Follower {
         let mut reply = Reply::default();
         match intent {
             Intent::Tempo(map) => {
-                kept.tempo = map;
+                kept.tempo_map = map;
                 if self.source.timed {
                     self.remap = true;
                     self.fresh = true;
@@ -874,6 +965,52 @@ impl Follower {
         reply
     }
 
+    /// Tells the follower your program's tempo map and loop.
+    ///
+    /// Without this it takes them from the transport at its first [`step`](Self::step) or
+    /// [`intent`](Self::intent). That is wrong if the transport does not have them yet: a command
+    /// of yours is still waiting, or an earlier follower's [`unfollow`](Self::unfollow) has not
+    /// taken effect.
+    ///
+    /// # Examples
+    ///
+    /// The tempo of an earlier follower goes on to the next:
+    ///
+    /// ```
+    /// use tutti_sync::{AppTransport, FollowSettings, Follower};
+    /// use tutti_sync::tutti_timeline::Command;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_units::Bpm;
+    ///
+    /// let app = AppTransport {
+    ///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
+    ///     loop_region: None,
+    /// };
+    /// let first = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+    /// let kept = first.app().cloned().unwrap();
+    /// let restore = first.unfollow();
+    /// assert!(matches!(&restore[0], Command::Tempo { map, .. } if *map == app.tempo_map));
+    ///
+    /// // The transport has not taken `restore` yet, so say what it says.
+    /// let second = Follower::new(FollowSettings::MIDI_CLOCK).with_app(kept);
+    /// assert_eq!(second.app(), Some(&app));
+    /// ```
+    #[must_use]
+    pub fn with_app(mut self, app: AppTransport) -> Self {
+        self.kept = Some(app);
+        self
+    }
+
+    /// Returns your program's tempo map and loop, with the edits made while following: what
+    /// [`unfollow`](Self::unfollow) gives back. `None` until the follower has been told them or
+    /// has looked at the transport.
+    ///
+    /// See [`with_app`](Self::with_app) for an example.
+    #[must_use]
+    pub fn app(&self) -> Option<&AppTransport> {
+        self.kept.as_ref()
+    }
+
     /// Returns your program's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
     /// edits made while following.
     ///
@@ -905,17 +1042,18 @@ impl Follower {
     pub fn app_tempo_map<'a>(&'a self, transport: &'a Transport) -> &'a TempoMap {
         self.kept
             .as_ref()
-            .map_or_else(|| transport.tempo_map(), |kept| &kept.tempo)
+            .map_or_else(|| transport.tempo_map(), |kept| &kept.tempo_map)
     }
 
     /// Stops following and returns the commands that give your program its tempo map and loop back.
     ///
     /// They include the edits made while following. The transport rolls on or stays stopped, as it
-    /// is.
+    /// is. Your map goes back whole, its past included, so what is placed by the seconds since a
+    /// beat moves once here.
     ///
     /// # Examples
     ///
-    /// A follower that never looked at the transport has nothing to give back:
+    /// A follower that never looked at the transport, and was not told, has nothing to give back:
     ///
     /// ```
     /// use tutti_sync::{FollowSettings, Follower, Intent};
@@ -946,7 +1084,7 @@ impl Follower {
             _ => At::NextBlock,
         };
         commands.push(Command::Tempo {
-            map: kept.tempo,
+            map: kept.tempo_map,
             at,
         });
         commands.push(Command::Loop {
@@ -1011,9 +1149,9 @@ impl Follower {
 
     /// Takes out what the app had, reading it from `transport` the first time. The caller puts
     /// it back.
-    fn take_kept(&mut self, transport: &Transport) -> Kept {
-        self.kept.take().unwrap_or_else(|| Kept {
-            tempo: transport.tempo_map().clone(),
+    fn take_kept(&mut self, transport: &Transport) -> AppTransport {
+        self.kept.take().unwrap_or_else(|| AppTransport {
+            tempo_map: transport.tempo_map().clone(),
             loop_region: transport.loop_region(),
         })
     }
@@ -1073,24 +1211,6 @@ fn beat_of(map: &TempoMap, position: Position) -> Beat {
         Position::Song(beat) => beat,
         Position::Time(time) => map.beat_at_seconds(time),
     }
-}
-
-/// Whether `a` and `b` are the same map but for tempos too close to be worth a command.
-fn is_near(a: &TempoMap, b: &TempoMap) -> bool {
-    let tempo = |a: Bpm, b: Bpm| a.abs_diff(b) < TEMPO_STEP;
-    let transition = |a: Transition, b: Transition| match (a, b) {
-        (Transition::Step, Transition::Step) => true,
-        (Transition::RampTime { end: a }, Transition::RampTime { end: b })
-        | (Transition::RampBeats { end: a }, Transition::RampBeats { end: b }) => match (a, b) {
-            (Some(a), Some(b)) => tempo(a, b),
-            (a, b) => a == b,
-        },
-        _ => false,
-    };
-    a.points().len() == b.points().len()
-        && a.points().iter().zip(b.points()).all(|(a, b)| {
-            a.beat == b.beat && tempo(a.tempo, b.tempo) && transition(a.transition, b.transition)
-        })
 }
 
 /// `later - earlier` in seconds, negative if `later` is before.

@@ -155,7 +155,8 @@ fn follow(leader: Leader) -> Measured {
             if let Command::Tempo { map, .. } = &command
                 && (5.0..PLAYS).contains(&since)
             {
-                let raised = map.constant_tempo().unwrap().get() / 120.0;
+                // The last point is the tempo from the playhead on.
+                let raised = map.points().last().unwrap().tempo.get() / 120.0;
                 measured.trim = measured.trim.max((raised / speed - 1.0).abs());
             }
             machine.command(command, now).unwrap();
