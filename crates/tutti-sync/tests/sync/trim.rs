@@ -141,7 +141,7 @@ fn a_ramp_is_followed_without_a_standing_error() {
         if block > 1_000 {
             for sent in commands {
                 if let tutti_sync::tutti_timeline::Command::Tempo { map, .. } = sent {
-                    let sent = map.constant_tempo().unwrap().get();
+                    let sent = crate::rig::ahead(&map);
                     command = Some(sent - tempo(time - LAG));
                     assert!(rig.error().abs() < 5e-4, "{}", rig.error());
                 }

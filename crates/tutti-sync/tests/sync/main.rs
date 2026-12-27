@@ -2,6 +2,7 @@
 
 mod common;
 mod follower;
+mod history;
 mod no_alloc;
 mod random;
 mod rig;

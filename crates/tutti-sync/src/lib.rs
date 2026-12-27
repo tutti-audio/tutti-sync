@@ -66,9 +66,12 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+extern crate alloc;
+
 mod dll;
 mod event;
 mod follower;
+mod history;
 mod ticks;
 mod trim;
 

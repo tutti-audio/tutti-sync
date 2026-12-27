@@ -179,9 +179,9 @@ fn the_correction_raises_the_speed() {
     let behind = tape.behind(&rig, &song(), Frame::new(rig.now));
     assert!((behind - 0.0004).abs() < 1e-4, "{behind}");
     assert!(rig.follower.status().error.unwrap().get().abs() < 1e-4);
-    let raised = tempos(published(&rig));
-    assert!((raised[0] - 120.0).abs() < 0.05, "{raised:?}");
-    assert!((raised[1] - 60.0).abs() < 0.025, "{raised:?}");
+    // The playhead is past beat 4, so what is ahead is the song's 60 bpm.
+    let raised = crate::rig::ahead(published(&rig));
+    assert!((raised - 60.0).abs() < 0.025, "{raised}");
     assert_eq!(rig.follower.status().slips, 0);
 }
 
@@ -211,7 +211,8 @@ fn a_map_that_cannot_be_scaled_is_published_as_it_is() {
     assert_eq!(tempos(published(&rig))[0], 60.0);
     let fast = Tape::play(&rig, slow.time(rig.time()), 1.5);
     fast.roll(&mut rig, 300);
-    assert_eq!(published(&rig), &map);
+    // What was played stays, and the app's map is what is ahead.
+    assert!(published(&rig).points().ends_with(&map.points()[1..]));
     assert!(rig.follower.status().slips >= 2);
     assert!(fast.behind(&rig, &map, Frame::new(rig.now)).abs() < 0.5);
 }

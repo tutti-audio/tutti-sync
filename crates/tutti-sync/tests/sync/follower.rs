@@ -1,5 +1,5 @@
 use crate::common::at;
-use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, bpm};
+use crate::rig::{AHEAD, BLOCK, CORRECTION, OUTPUT, Rig, Source, ahead, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{At, Command, LoopRegion, PlayState, Playback, StopMode};
 use tutti_sync::tutti_units::{Beat, Frame, Samples, Seconds};
@@ -34,7 +34,7 @@ fn region() -> LoopRegion {
 
 fn tempo_sent(commands: &[Command]) -> Option<f64> {
     commands.iter().find_map(|command| match command {
-        Command::Tempo { map, .. } => map.constant_tempo().map(|bpm| bpm.get()),
+        Command::Tempo { map, .. } => Some(ahead(map)),
         _ => None,
     })
 }
@@ -266,8 +266,10 @@ fn a_stop_pauses_on_the_source_position() {
     };
     let at = At::Frame(rig.target());
     let commands = rig.step(&[stop]);
+    // The beats after 16 are to play at the tempo now, not at what corrections gave them.
+    assert_eq!(tempo_sent(&commands), Some(120.0));
     assert_eq!(
-        commands.as_slice(),
+        commands[1..],
         [
             Command::Stop {
                 at,
@@ -616,13 +618,7 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
     assert!(!seeks(&rig.follow(&source)));
     rig.roll(&source, 100);
     // The source's 90 bpm, within the 2 % of the correction.
-    let heard = rig
-        .machine
-        .transport()
-        .tempo_map()
-        .constant_tempo()
-        .unwrap()
-        .get();
+    let heard = ahead(rig.machine.transport().tempo_map());
     assert!((heard - 90.0).abs() <= 1.8 + 1e-9, "{heard}");
 
     let commands = rig.follower.clone().unfollow();
