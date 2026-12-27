@@ -494,3 +494,47 @@ fn a_device_continues_from_its_place_when_it_takes_over() {
     assert_eq!(reader.group(), Some(group(1)));
     assert_eq!(start_position(&events), beats(2.0), "{events:?}");
 }
+
+fn has_a_place(events: &[SourceEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(event, SourceEvent::Timing { reading: Reading::Song { beat, .. }, .. } if beat.is_some())
+    })
+}
+
+/// One that was unplugged while it played comes back standing, after the chosen one stopped. Its
+/// clocks have no place in the song, as a follower would play from there.
+#[test]
+fn a_device_that_stopped_unheard_gives_no_place_when_it_takes_over() {
+    let mut reader = playing();
+    reader.read(start(group(1)), at(20));
+    clocks(&mut reader, group(1), 25);
+    reader.read(system(group(0), System::RealTime(RealTime::Stop)), at(990));
+    let events = clocks(&mut reader, group(1), 9_000);
+    assert_eq!(reader.group(), Some(group(1)));
+    assert!(!has_a_place(&events), "{events:?}");
+    // It goes on from the place it had reached, 48 clocks after its start.
+    reader.read(
+        system(group(1), System::RealTime(RealTime::Continue)),
+        at(9_970),
+    );
+    let events = clocks(&mut reader, group(1), 9_980);
+    assert_eq!(start_position(&events), beats(2.0), "{events:?}");
+    assert!(has_a_place(&events));
+}
+
+/// A chosen device that skips some clocks and plays on keeps its turn, and after 2 s it does not.
+#[test]
+fn a_device_that_skipped_some_clocks_still_plays() {
+    for (gap, keeps) in [(200, true), (500, true), (1_900, true), (2_100, false)] {
+        let mut reader = playing();
+        let events = clocks(&mut reader, group(0), 940 + gap);
+        assert_eq!(has_a_place(&events), keeps, "{gap}: {events:?}");
+        let stopped = events
+            .iter()
+            .any(|event| matches!(event, SourceEvent::Stop { .. }));
+        assert_eq!(stopped, !keeps, "{gap}: {events:?}");
+        reader.read(start(group(1)), at(1_900 + gap));
+        reader.read(clock(group(1)), at(1_901 + gap));
+        assert_eq!(reader.group(), Some(group(u8::from(!keeps))), "{gap}");
+    }
+}

@@ -46,9 +46,9 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// Another group takes the place of the chosen one in two cases:
 ///
-/// - Its source starts while the chosen one is not known to play: it stands, was lost, or played
-///   since before the port was opened. Many devices send clocks all the time, and one
-///   that only does that does not keep out the one that is played.
+/// - Its source starts while the chosen one is not known to play: it stands, is silent, or has
+///   played since before the port was opened. Many devices send clocks all the time, and one that
+///   only does that does not keep out the one that is played.
 /// - It sends a Timing Clock or a Quarter Frame, and the chosen one has sent nothing the reader
 ///   uses for 2 s.
 ///
@@ -56,6 +56,10 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 /// 0.8 s, so a device that only skipped a few clocks keeps its place. If the loss has not been told
 /// yet, it comes out first. A source that was heard to start before then starts at the place it
 /// has reached.
+///
+/// A Timing Clock does not say whether the source plays or stands. A clock that comes back within
+/// those 2 s is taken to play on. After a longer silence the source counts as stopped until it
+/// sends Start or Continue, on every group. Time code says where it is, and goes on from there.
 ///
 /// [`on_close`](Self::on_close), which you call when the port closes, ends the choice at once.
 ///
@@ -85,8 +89,8 @@ pub struct PacketReader {
     assembler: Assembler<[u8; LONGEST * GROUPS]>,
     /// The chosen group.
     group: Option<Group>,
-    /// When the chosen group last sent something the reader uses.
-    spoke: Instant,
+    /// When each group last sent something the reader uses.
+    spoke: [Instant; GROUPS],
     /// Whether the chosen group took over while it played, and its start has not come out yet.
     must_start: bool,
 }
@@ -159,7 +163,7 @@ impl PacketReader {
             sources,
             assembler: assembler(),
             group: None,
-            spoke: Instant::from_micros(0),
+            spoke: [Instant::from_micros(0); GROUPS],
             must_start: false,
         }
     }
@@ -182,10 +186,20 @@ impl PacketReader {
             return events;
         };
         let index = usize::from(group.get());
-        if self.group != Some(group) {
-            // It may have stopped in a silence, which nobody is told of.
-            self.time_out(group, at);
+        let silence = |spoke: Instant| at.as_micros().saturating_sub(spoke.as_micros());
+        // A silence of this group comes first, and only the chosen one's is told.
+        let mut before = PacketEvents::new();
+        before.extend(self.time_out(group, at));
+        if let (
+            SourceReaders::Clock(readers),
+            Used::Clock(SystemMessage::RealTime(RealTime::TimingClock)),
+        ) = (&mut self.sources, &used)
+            && silence(self.spoke[index]) >= micros(SILENT)
+        {
+            // A clock alone does not say whether the source still plays.
+            before.extend(readers[index].take_as_stopped(at));
         }
+        self.spoke[index] = at;
         // Every group's reader takes its own, chosen or not.
         let read: PacketEvents = match (&mut self.sources, used) {
             (SourceReaders::Clock(readers), Used::Clock(message)) => {
@@ -208,13 +222,13 @@ impl PacketReader {
             _ => PacketEvents::new(),
         };
         match self.group {
-            Some(chosen) if chosen == group => {}
+            Some(chosen) if chosen == group => events.extend(before),
             Some(chosen) => {
                 let starts = read
                     .iter()
                     .any(|event| matches!(event, SourceEvent::Start { .. }));
-                let silence = at.as_micros().saturating_sub(self.spoke.as_micros());
-                let is_silent = used.chooses_group() && silence >= micros(SILENT);
+                let spoke = self.spoke[usize::from(chosen.get())];
+                let is_silent = used.chooses_group() && silence(spoke) >= micros(SILENT);
                 if !is_silent && (self.plays(chosen, at) || !starts) {
                     return events;
                 }
@@ -225,7 +239,6 @@ impl PacketReader {
             None if used.chooses_group() => self.group = Some(group),
             None => {}
         }
-        self.spoke = at;
         for event in read {
             events.extend(self.missed_start(event));
             events.push(event);
