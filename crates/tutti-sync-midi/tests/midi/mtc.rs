@@ -561,3 +561,42 @@ fn vitc_steps_read_as_their_mean_advance() {
     }
     assert_eq!(cable.reader.counts().discarded_cycles, 0);
 }
+
+/// However irregular the Quarter Frames come, the source starts before it says where it is.
+#[test]
+fn uneven_quarter_frames_start_before_they_give_a_time() {
+    let mut number: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut below = |bound: u64| {
+        number ^= number << 13;
+        number ^= number >> 7;
+        number ^= number << 17;
+        number % bound
+    };
+    let mut started = 0;
+    for case in 0..500 {
+        let mut reader = MtcReader::new(labels(0, 0, 0, 0));
+        let (mut micros, mut playing) = (0, false);
+        // After a jump one cycle is enough to start.
+        let time = TimeCode::from_frame_count(0, Rate::Fps25);
+        reader.full_message(time, Instant::from_micros(0));
+        for n in 0..64 {
+            let cycle = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25).quarter_frames();
+            // Pieces that come in bunches, as over a network.
+            micros += [100, 10_000, 45_000][below(3) as usize] + below(2_000);
+            let at = Instant::from_micros(micros);
+            let events = reader.quarter_frame(cycle.frames()[(n % 8) as usize], at);
+            for event in events {
+                match event {
+                    SourceEvent::Start { .. } => {
+                        started += 1;
+                        playing = true;
+                    }
+                    SourceEvent::Stop { .. } => playing = false,
+                    SourceEvent::Timing { .. } => assert!(playing, "case {case}, piece {n}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(started > 100, "{started}");
+}

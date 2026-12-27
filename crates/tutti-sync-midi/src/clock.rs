@@ -258,6 +258,18 @@ impl ClockReader {
         self.ticks.deadline().filter(|_| self.playing)
     }
 
+    /// Whether the source started, was not heard to stop since, and is not silent after a loss.
+    pub(crate) fn plays(&self) -> bool {
+        self.playing && !(self.lost && self.ticks.deadline().is_none())
+    }
+
+    /// Takes a source that was lost for one that stopped, and returns its stop.
+    pub(crate) fn take_as_stopped(&mut self, at: Instant) -> Option<SourceEvent> {
+        let mut events = ClockEvents::new();
+        self.stopped_unheard(at, &mut events);
+        events.pop()
+    }
+
     /// Returns what has been counted.
     #[must_use]
     pub fn counts(&self) -> ClockCounts {

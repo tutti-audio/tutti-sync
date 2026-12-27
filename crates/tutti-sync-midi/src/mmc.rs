@@ -115,6 +115,9 @@ impl MmcReader {
     /// Creates a reader for the device `id`, whose locates are counted from the time code `origin`,
     /// the one at beat 0.
     ///
+    /// Numbers of `origin` out of range are taken in: hours, minutes and seconds are clamped,
+    /// frames counted on.
+    ///
     /// See [`MmcReader`] for an example.
     #[must_use]
     pub fn new(id: DeviceId, origin: Labels) -> Self {
@@ -130,6 +133,9 @@ impl MmcReader {
     }
 
     /// Changes the time code at beat 0, which the locates from now on are counted from.
+    ///
+    /// Numbers of `origin` out of range are taken in: hours, minutes and seconds are clamped,
+    /// frames counted on.
     ///
     /// # Examples
     ///

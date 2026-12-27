@@ -14,6 +14,10 @@ categories = ["multimedia::audio", "no-std"]
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of what `tutti-sync` and `tutti-universal-sysex` have them for.
+serde = ["tutti-sync/serde", "tutti-universal-sysex/serde"]
+
 [dependencies]
 # The events the reader gives and the tick follower it reads clocks with.
 tutti-sync = { workspace = true }
