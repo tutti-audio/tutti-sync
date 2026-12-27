@@ -360,7 +360,8 @@ impl PacketReader {
         self.group
     }
 
-    /// Takes note that the port closed at `at`. A source that was running is lost at once, and
+    /// Takes note that the port closed at `at`. A source that was running is lost at once (at
+    /// `at`, or at its [`deadline`](Self::deadline) if that had passed already), and
     /// the reader is then as new. A device that played on meanwhile has no place in the song until
     /// it sends its next Start or Continue, or for time code until its next Quarter Frames.
     ///
@@ -385,13 +386,12 @@ impl PacketReader {
     /// assert_eq!(reader.on_close(at), None);
     /// ```
     pub fn on_close(&mut self, at: Instant) -> Option<SourceEvent> {
-        // Only a source that runs is lost when its silence has lasted: a standing one is not.
-        let lost = self.deadline().and_then(|deadline| {
-            let after = Instant::from_micros(deadline.as_micros().saturating_add(1));
-            let lost = self.on_timeout(after)?;
-            matches!(lost, SourceEvent::Lost { .. }).then(|| SourceEvent::Lost {
-                at: at.min(deadline),
-            })
+        let lost = self.group.and_then(|group| {
+            let index = usize::from(group.get());
+            match &mut self.sources {
+                SourceReaders::Clock(readers) => readers[index].mark_lost(at),
+                SourceReaders::TimeCode { readers, .. } => readers[index].mark_lost(at),
+            }
         });
         match &mut self.sources {
             SourceReaders::Clock(readers) => readers.fill_with(ClockReader::new),

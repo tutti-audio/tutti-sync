@@ -185,6 +185,30 @@ fn a_silence_is_told_at_the_deadline() {
     );
 }
 
+/// A port closed after its source's silence had lasted too long loses it when that happened, not
+/// when the port closed. Four periods of 20 ms are under the least silence of 100 ms after the
+/// last clock at 950 ms, and four of 10 ms under the least of 50 ms after the last Quarter Frame.
+#[test]
+fn a_port_that_closes_late_loses_the_source_at_its_deadline() {
+    let mut reader = playing();
+    assert_eq!(
+        reader.on_close(at(5_000)),
+        Some(SourceEvent::Lost { at: at(1_050) })
+    );
+
+    let mut reader = PacketReader::time_code(labels(0, 0, 0, 0));
+    for piece in 0..16u64 {
+        let set = TimeCode::from_frame_count(2 * (piece / 8), Rate::Fps25);
+        let frame = set.quarter_frames().frames()[(piece % 8) as usize];
+        let message = System::Common(Common::QuarterFrame(frame));
+        reader.receive(system(group(0), message), at(piece * 10));
+    }
+    assert_eq!(
+        reader.on_close(at(5_000)),
+        Some(SourceEvent::Lost { at: at(200) })
+    );
+}
+
 /// The events of the clocks of `on`, 20 ms apart from `from` on.
 fn clocks(reader: &mut PacketReader, on: Group, from: u64) -> Vec<SourceEvent> {
     (0..48)

@@ -243,6 +243,15 @@ impl MtcReader {
         self.events(read).first().copied()
     }
 
+    /// Takes a rolling source known at `at` to be gone, as when its port is closed, without
+    /// waiting for its silence. The loss is at the [`deadline`](Self::deadline) if that had
+    /// passed already.
+    pub(crate) fn mark_lost(&mut self, at: Instant) -> Option<SourceEvent> {
+        let mut read = Read::new();
+        self.follower.mark_lost(at, &mut read);
+        self.events(read).first().copied()
+    }
+
     /// Returns when a rolling source is lost if no Quarter Frame arrives before, or `None`
     /// when nothing waits on time.
     #[must_use]

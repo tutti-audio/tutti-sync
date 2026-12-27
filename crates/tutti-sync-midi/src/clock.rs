@@ -183,6 +183,16 @@ impl ClockReader {
         Some(SourceEvent::Lost { at: deadline })
     }
 
+    /// Takes a playing source known at `at` to be gone, as when its port is closed, without
+    /// waiting for its silence. The loss is at the [`deadline`](Self::deadline) if that had
+    /// passed already.
+    pub(crate) fn mark_lost(&mut self, at: Instant) -> Option<SourceEvent> {
+        let deadline = self.deadline()?;
+        self.transport.mark_lost().then(|| SourceEvent::Lost {
+            at: at.min(deadline),
+        })
+    }
+
     /// Returns when a playing source is lost if no clock arrives before, or `None` when
     /// nothing waits on time.
     #[must_use]
