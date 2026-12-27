@@ -195,11 +195,31 @@ pub struct Status {
     pub slips: u64,
 }
 
-/// What the app had, to give back.
-#[derive(Clone, Debug)]
-struct Kept {
-    tempo_map: TempoMap,
-    loop_region: Option<LoopRegion>,
+/// Your program's own tempo map and loop, which a follower takes over and gives back.
+///
+/// Give it with [`Follower::with_app`] when the transport may not have them yet, and read it with
+/// [`Follower::app`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_sync::{AppTransport, FollowSettings, Follower};
+/// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+/// use tutti_sync::tutti_units::Bpm;
+///
+/// let app = AppTransport {
+///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
+///     loop_region: None,
+/// };
+/// let follower = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+/// assert_eq!(follower.app(), Some(&app));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppTransport {
+    /// The tempo map: the tempo at each beat of the song.
+    pub tempo_map: TempoMap,
+    /// The loop, if one is on.
+    pub loop_region: Option<LoopRegion>,
 }
 
 /// A position the transport is to be brought to while it does not roll.
@@ -372,7 +392,7 @@ pub struct Follower {
     remap: bool,
     /// An event has changed what is wanted: act though a command is pending.
     fresh: bool,
-    kept: Option<Kept>,
+    kept: Option<AppTransport>,
     /// What corrections have left of the map's past.
     past: Past,
     /// Whether a tempo map of this follower's has gone to the transport.
@@ -924,6 +944,52 @@ impl Follower {
         reply
     }
 
+    /// Tells the follower your program's tempo map and loop.
+    ///
+    /// Without this it takes them from the transport at its first [`step`](Self::step) or
+    /// [`intent`](Self::intent). That is wrong if the transport does not have them yet: a command
+    /// of yours is still waiting, or an earlier follower's [`unfollow`](Self::unfollow) has not
+    /// taken effect.
+    ///
+    /// # Examples
+    ///
+    /// The tempo of an earlier follower goes on to the next:
+    ///
+    /// ```
+    /// use tutti_sync::{AppTransport, FollowSettings, Follower};
+    /// use tutti_sync::tutti_timeline::Command;
+    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// use tutti_sync::tutti_units::Bpm;
+    ///
+    /// let app = AppTransport {
+    ///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
+    ///     loop_region: None,
+    /// };
+    /// let first = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+    /// let kept = first.app().cloned().unwrap();
+    /// let restore = first.unfollow();
+    /// assert!(matches!(&restore[0], Command::Tempo { map, .. } if *map == app.tempo_map));
+    ///
+    /// // The transport has not taken `restore` yet, so say what it says.
+    /// let second = Follower::new(FollowSettings::MIDI_CLOCK).with_app(kept);
+    /// assert_eq!(second.app(), Some(&app));
+    /// ```
+    #[must_use]
+    pub fn with_app(mut self, app: AppTransport) -> Self {
+        self.kept = Some(app);
+        self
+    }
+
+    /// Returns your program's tempo map and loop, with the edits made while following: what
+    /// [`unfollow`](Self::unfollow) gives back. `None` until the follower has been told them or
+    /// has looked at the transport.
+    ///
+    /// See [`with_app`](Self::with_app) for an example.
+    #[must_use]
+    pub fn app(&self) -> Option<&AppTransport> {
+        self.kept.as_ref()
+    }
+
     /// Returns your program's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
     /// edits made while following.
     ///
@@ -966,7 +1032,7 @@ impl Follower {
     ///
     /// # Examples
     ///
-    /// A follower that never looked at the transport has nothing to give back:
+    /// A follower that never looked at the transport, and was not told, has nothing to give back:
     ///
     /// ```
     /// use tutti_sync::{FollowSettings, Follower, Intent};
@@ -1062,8 +1128,8 @@ impl Follower {
 
     /// Takes out what the app had, reading it from `transport` the first time. The caller puts
     /// it back.
-    fn take_kept(&mut self, transport: &Transport) -> Kept {
-        self.kept.take().unwrap_or_else(|| Kept {
+    fn take_kept(&mut self, transport: &Transport) -> AppTransport {
+        self.kept.take().unwrap_or_else(|| AppTransport {
             tempo_map: transport.tempo_map().clone(),
             loop_region: transport.loop_region(),
         })

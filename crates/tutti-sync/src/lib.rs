@@ -82,7 +82,8 @@ pub use tutti_units;
 
 pub use event::{Position, Reading, SourceEvent};
 pub use follower::{
-    Ask, Commands, FollowSettings, Follower, Following, Freewheel, Heard, Intent, Reply, Status,
+    AppTransport, Ask, Commands, FollowSettings, Follower, Following, Freewheel, Heard, Intent,
+    Reply, Status,
 };
 
 pub use ticks::{TickCounts, TickSettings, TickState, Ticks};

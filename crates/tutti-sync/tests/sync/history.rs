@@ -3,10 +3,10 @@
 
 use crate::random::Random;
 use crate::rig::{BLOCK, Rig, Source, bpm};
-use tutti_sync::tutti_timeline::PlayState;
 use tutti_sync::tutti_timeline::tutti_tempo::{TempoMap, TempoPoint};
+use tutti_sync::tutti_timeline::{LoopRegion, PlayState};
 use tutti_sync::tutti_units::{Beat, Frame, PlaybackRate, Seconds};
-use tutti_sync::{FollowSettings, Position, Reading, SourceEvent};
+use tutti_sync::{AppTransport, FollowSettings, Position, Reading, SourceEvent};
 
 /// The beats the transport has played since it was last moved or stopped, each with its frame.
 #[derive(Default)]
@@ -145,4 +145,28 @@ fn a_time_code_moves_nothing_already_played() {
     // The app's map is not what corrections made of it.
     assert_eq!(rig.follower.app_tempo_map(rig.machine.transport()), &song);
     assert!(rig.machine.transport().tempo_map().points().len() > 40);
+}
+
+/// A follower that was told the app's tempo and loop gives those back, not what the transport
+/// still had at its first look.
+#[test]
+fn the_app_is_what_the_follower_was_told() {
+    let app = AppTransport {
+        tempo_map: TempoMap::constant(bpm(100.0)),
+        loop_region: LoopRegion::new(Beat::ZERO, Beat::new(4.0)),
+    };
+    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    rig.follower = rig.follower.clone().with_app(app.clone());
+    let mut source = Source::new(0.0, 90.0);
+    rig.start(&mut source);
+    rig.roll(&source, 100);
+    assert_eq!(rig.follower.app(), Some(&app));
+    let commands = rig.follower.clone().unfollow();
+    rig.give(&commands);
+    for _ in 0..5 {
+        rig.render();
+    }
+    let transport = rig.machine.transport().at(Frame::new(rig.now));
+    assert_eq!(transport.tempo_map(), &app.tempo_map);
+    assert_eq!(transport.loop_region(), app.loop_region);
 }
