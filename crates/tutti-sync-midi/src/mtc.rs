@@ -20,8 +20,8 @@ type Read = ArrayVec<Event, 3>;
 /// MIDI sends it as small *Quarter Frame* messages while it plays, eight to a *cycle*, and as one
 /// *Full Message* when it jumps.
 ///
-/// Give the reader every Quarter Frame ([`quarter_frame`](Self::quarter_frame)), Full Message
-/// ([`full_message`](Self::full_message)) and handshake ([`handshake`](Self::handshake)) of one
+/// Give the reader every Quarter Frame ([`receive_quarter_frame`](Self::receive_quarter_frame)), Full Message
+/// ([`receive_full_message`](Self::receive_full_message)) and handshake ([`receive_handshake`](Self::receive_handshake)) of one
 /// input, in order, and call [`on_timeout`](Self::on_timeout) at [`deadline`](Self::deadline). Pass
 /// the events it returns to a [`Follower`](tutti_sync::Follower).
 ///
@@ -43,7 +43,7 @@ type Read = ArrayVec<Event, 3>;
 /// for n in 0..16u64 {
 ///     let cycle = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25).quarter_frames();
 ///     let piece = cycle.frames()[(n % 8) as usize];
-///     for event in reader.quarter_frame(piece, Instant::from_micros(n * 10_000)) {
+///     for event in reader.receive_quarter_frame(piece, Instant::from_micros(n * 10_000)) {
 ///         started |= matches!(event, SourceEvent::Start { .. });
 ///     }
 /// }
@@ -141,7 +141,7 @@ impl MtcReader {
     ///
     /// // The source is one hour and two seconds in.
     /// let time = TimeCode::from_frame_count(3602 * 25, Rate::Fps25);
-    /// let events = reader.full_message(time, Instant::from_micros(0));
+    /// let events = reader.receive_full_message(time, Instant::from_micros(0));
     /// let position = Position::Time(Seconds::new(2.0));
     /// assert_eq!(events[0], SourceEvent::Locate { position });
     /// ```
@@ -152,7 +152,7 @@ impl MtcReader {
     /// Takes a Quarter Frame that arrived at `at`, and returns what it says of the source.
     ///
     /// See [`MtcReader`] for an example.
-    pub fn quarter_frame(&mut self, frame: QuarterFrame, at: Instant) -> MtcEvents {
+    pub fn receive_quarter_frame(&mut self, frame: QuarterFrame, at: Instant) -> MtcEvents {
         let mut read = Read::new();
         self.follower.receive_quarter_frame(frame, at, &mut read);
         self.events(read)
@@ -176,12 +176,12 @@ impl MtcReader {
     ///
     /// // Frame 50 at 25 frames a second.
     /// let time = TimeCode::from_frame_count(50, Rate::Fps25);
-    /// let events = reader.full_message(time, Instant::from_micros(0));
+    /// let events = reader.receive_full_message(time, Instant::from_micros(0));
     /// let position = Position::Time(Seconds::new(2.0));
     /// assert_eq!(events[0], SourceEvent::Locate { position });
     /// assert_eq!(reader.time_code(), Some(time));
     /// ```
-    pub fn full_message(&mut self, time: TimeCode, at: Instant) -> MtcEvents {
+    pub fn receive_full_message(&mut self, time: TimeCode, at: Instant) -> MtcEvents {
         let mut read = Read::new();
         self.follower.receive_full_message(time, at, &mut read);
         self.events(read)
@@ -205,9 +205,9 @@ impl MtcReader {
     /// let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
     /// let mut reader = MtcReader::new(midnight);
     /// let nak = Handshake { flag: HandshakeFlag::Nak, packet: U7::new(0).unwrap() };
-    /// assert!(reader.handshake(nak, Instant::from_micros(0)).is_empty());
+    /// assert!(reader.receive_handshake(nak, Instant::from_micros(0)).is_empty());
     /// ```
-    pub fn handshake(&mut self, handshake: Handshake, at: Instant) -> MtcEvents {
+    pub fn receive_handshake(&mut self, handshake: Handshake, at: Instant) -> MtcEvents {
         let mut read = Read::new();
         self.follower.receive_handshake(handshake, at, &mut read);
         self.events(read)
@@ -229,7 +229,7 @@ impl MtcReader {
     /// for n in 0..16u64 {
     ///     let cycle = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25).quarter_frames();
     ///     let piece = cycle.frames()[(n % 8) as usize];
-    ///     reader.quarter_frame(piece, Instant::from_micros(n * 10_000));
+    ///     reader.receive_quarter_frame(piece, Instant::from_micros(n * 10_000));
     /// }
     ///
     /// // 50 ms after the last piece, which came at 150 ms.
@@ -259,7 +259,7 @@ impl MtcReader {
 
     /// Returns whether the time code runs backwards.
     #[must_use]
-    pub fn reversed(&self) -> bool {
+    pub fn is_reversed(&self) -> bool {
         self.follower.direction() == Direction::Reverse
     }
 

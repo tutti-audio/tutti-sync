@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The drum machine says Start, then sends 24 clocks a quarter note: one each 20 833 µs.
     let start = Message::RealTime(RealTime::Start);
-    reader.read(start, Instant::from_micros(0)).into_iter().for_each(|e| follower.source(e));
+    reader.receive(start, Instant::from_micros(0)).into_iter().for_each(|e| follower.source(e));
     let mut clocks = 0;
 
     for block in 0..300 {
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while clocks * 20_833 <= block * 10_000 {
             let at = Instant::from_micros(clocks * 20_833);
             let clock = Message::RealTime(RealTime::TimingClock);
-            reader.read(clock, at).into_iter().for_each(|e| follower.source(e));
+            reader.receive(clock, at).into_iter().for_each(|e| follower.source(e));
             clocks += 1;
         }
 

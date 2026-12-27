@@ -84,10 +84,10 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 /// let (first, other) = (Group::MIN, Group::new(1).unwrap());
 ///
 /// let at = Instant::from_micros(1_000);
-/// reader.read(packet(first, RealTime::Start), at);
-/// assert!(!reader.read(packet(first, RealTime::TimingClock), at).is_empty());
+/// reader.receive(packet(first, RealTime::Start), at);
+/// assert!(!reader.receive(packet(first, RealTime::TimingClock), at).is_empty());
 /// assert_eq!(reader.group(), Some(first));
-/// assert!(reader.read(packet(other, RealTime::TimingClock), at).is_empty());
+/// assert!(reader.receive(packet(other, RealTime::TimingClock), at).is_empty());
 /// ```
 #[derive(Debug)]
 pub struct PacketReader {
@@ -216,7 +216,7 @@ impl PacketReader {
     /// [`on_timeout`](Self::on_timeout) gives it.
     ///
     /// See [`PacketReader`] for an example.
-    pub fn read(&mut self, packet: Ump, at: Instant) -> PacketEvents {
+    pub fn receive(&mut self, packet: Ump, at: Instant) -> PacketEvents {
         let mut events = PacketEvents::new();
         let Some(group) = packet.group() else {
             return events;
@@ -242,19 +242,19 @@ impl PacketReader {
         // Every group's reader takes its own, chosen or not.
         let read: PacketEvents = match (&mut self.sources, used) {
             (SourceReaders::Clock(readers), Used::Clock(message)) => {
-                let read = readers[index].read(message, at);
+                let read = readers[index].receive(message, at);
                 read.into_iter().collect()
             }
             (SourceReaders::TimeCode { readers, .. }, Used::QuarterFrame(piece)) => {
-                let read = readers[index].quarter_frame(piece, at);
+                let read = readers[index].receive_quarter_frame(piece, at);
                 read.into_iter().collect()
             }
             (SourceReaders::TimeCode { readers, .. }, Used::FullMessage(time)) => {
-                let read = readers[index].full_message(time, at);
+                let read = readers[index].receive_full_message(time, at);
                 read.into_iter().collect()
             }
             (SourceReaders::TimeCode { readers, .. }, Used::Nak(handshake)) => {
-                let read = readers[index].handshake(handshake, at);
+                let read = readers[index].receive_handshake(handshake, at);
                 read.into_iter().collect()
             }
             // `used` gives each reader only its own.
@@ -374,9 +374,9 @@ impl PacketReader {
     ///
     /// let mut reader = PacketReader::midi_clock();
     /// let packet = |message| Ump::from(Message::System(Group::MIN, System::RealTime(message)));
-    /// reader.read(packet(RealTime::Start), Instant::from_micros(0));
+    /// reader.receive(packet(RealTime::Start), Instant::from_micros(0));
     /// for tick in 0..24 {
-    ///     reader.read(packet(RealTime::TimingClock), Instant::from_micros(tick * 20_000));
+    ///     reader.receive(packet(RealTime::TimingClock), Instant::from_micros(tick * 20_000));
     /// }
     ///
     /// let at = Instant::from_micros(470_000);

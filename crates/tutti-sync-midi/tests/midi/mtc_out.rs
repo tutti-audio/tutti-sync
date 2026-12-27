@@ -128,7 +128,7 @@ impl Input {
     fn packet(&mut self, packet: Ump, at: Instant) -> Vec<SourceEvent> {
         match packet.decode().unwrap() {
             Message::System(_, System::Common(Common::QuarterFrame(quarter))) => {
-                self.reader.quarter_frame(quarter, at).to_vec()
+                self.reader.receive_quarter_frame(quarter, at).to_vec()
             }
             Message::SysEx7(_, part) => {
                 self.sysex
@@ -141,10 +141,10 @@ impl Input {
                     Read::Universal(addressed) => match addressed.message {
                         Universal::RealTime(RealTime::MidiTimeCode(mtc::Message::FullMessage(
                             time,
-                        ))) => self.reader.full_message(time, at),
+                        ))) => self.reader.receive_full_message(time, at),
                         Universal::NonRealTime(NonRealTime::SampleDump(
                             sample_dump::Message::Handshake(handshake),
-                        )) => self.reader.handshake(handshake, at),
+                        )) => self.reader.receive_handshake(handshake, at),
                         other => panic!("{other:?}"),
                     },
                     other => panic!("{other:?}"),

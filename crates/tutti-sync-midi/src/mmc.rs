@@ -65,7 +65,7 @@ pub enum MmcRequest {
 ///
 /// let bytes = [0xF0, 0x7F, 0x01, 0x06, 0x03, 0xF7];
 /// let message = read(sysex7::Message::try_from(&bytes[..]).unwrap());
-/// assert!(reader.message(&message).eq([MmcRequest::Play]));
+/// assert!(reader.receive(&message).eq([MmcRequest::Play]));
 /// ```
 ///
 /// # Time code and Machine Control
@@ -144,10 +144,10 @@ impl MmcReader {
     /// let message = read(sysex7::Message::try_from(&bytes[..]).unwrap());
     /// // A finished locate enters PAUSE (RP-013 p.29 note 4).
     /// let locate = |seconds| [MmcRequest::Locate(Seconds::new(seconds)), MmcRequest::Pause];
-    /// assert!(reader.message(&message).eq(locate(2.0)));
+    /// assert!(reader.receive(&message).eq(locate(2.0)));
     ///
     /// reader.set_origin(Labels { seconds: 1, ..midnight });
-    /// assert!(reader.message(&message).eq(locate(1.0)));
+    /// assert!(reader.receive(&message).eq(locate(1.0)));
     /// ```
     pub fn set_origin(&mut self, origin: Labels) {
         self.origin = origin;
@@ -161,7 +161,7 @@ impl MmcReader {
     /// iterator is dropped.
     ///
     /// See [`MmcReader`] for an example.
-    pub fn message<'a>(&'a mut self, message: &'a Read) -> MmcRequests<'a> {
+    pub fn receive<'a>(&'a mut self, message: &'a Read) -> MmcRequests<'a> {
         // A message refused for want of room is counted by the device.
         let _ = self.device.receive(message, NOW);
         MmcRequests { reader: self }
@@ -201,7 +201,7 @@ impl MmcReader {
     }
 }
 
-/// The requests of one message, in order, from [`MmcReader::message`].
+/// The requests of one message, in order, from [`MmcReader::receive`].
 ///
 /// Those not taken are still carried out by the reader's device when this is dropped.
 ///

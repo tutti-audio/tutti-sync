@@ -67,12 +67,12 @@ fn handshake(on: Group, flag: HandshakeFlag) -> Vec<Ump> {
 #[test]
 fn one_group_is_read() {
     let mut reader = PacketReader::midi_clock();
-    reader.read(start(group(0)), at(0));
-    reader.read(start(group(1)), at(0));
+    reader.receive(start(group(0)), at(0));
+    reader.receive(start(group(1)), at(0));
     let mut tempo = None;
     for tick in 0..96 {
         // 125 bpm on group 0: 20 ms a clock; group 1 is three times as fast.
-        for event in reader.read(clock(group(0)), at(tick * 20)) {
+        for event in reader.receive(clock(group(0)), at(tick * 20)) {
             if let SourceEvent::Timing {
                 reading: Reading::Song { tempo: read, .. },
                 ..
@@ -84,7 +84,7 @@ fn one_group_is_read() {
         for offset in [3, 9, 15] {
             assert!(
                 reader
-                    .read(clock(group(1)), at(tick * 20 + offset))
+                    .receive(clock(group(1)), at(tick * 20 + offset))
                     .is_empty()
             );
         }
@@ -101,15 +101,15 @@ fn what_is_not_used_claims_no_group() {
         System::RealTime(RealTime::ActiveSensing),
         System::Common(Common::TuneRequest),
     ] {
-        reader.read(system(group(2), message), at(0));
+        reader.receive(system(group(2), message), at(0));
     }
-    reader.read(Ump::masked([0x2290_3C40, 0, 0, 0]), at(0));
+    reader.receive(Ump::masked([0x2290_3C40, 0, 0, 0]), at(0));
     assert_eq!(reader.group(), None);
     // What a stopped source says comes out, and chooses no group.
     let pointer = System::Common(Common::SongPositionPointer(U14::new(4).unwrap()));
-    assert!(!reader.read(system(group(3), pointer), at(1)).is_empty());
+    assert!(!reader.receive(system(group(3), pointer), at(1)).is_empty());
     assert_eq!(reader.group(), None);
-    reader.read(clock(group(3)), at(2));
+    reader.receive(clock(group(3)), at(2));
     assert_eq!(reader.group(), Some(group(3)));
 }
 
@@ -124,9 +124,9 @@ fn a_full_message_is_joined_and_chooses_no_group() {
     assert!(mine.len() > 1);
     let mut events = Vec::new();
     for (index, &packet) in mine.iter().enumerate() {
-        events.extend(reader.read(packet, at(index as u64)));
+        events.extend(reader.receive(packet, at(index as u64)));
         for &packet in &other {
-            events.extend(reader.read(packet, at(index as u64)));
+            events.extend(reader.receive(packet, at(index as u64)));
         }
     }
     assert_eq!(
@@ -151,7 +151,7 @@ fn a_nak_on_another_group_stops_nothing() {
         for piece in pieces(count) {
             micros += 10_000;
             let message = System::Common(Common::QuarterFrame(piece));
-            reader.read(system(group(0), message), Instant::from_micros(micros));
+            reader.receive(system(group(0), message), Instant::from_micros(micros));
         }
     }
     let now = Instant::from_micros(micros + 1_000);
@@ -161,11 +161,11 @@ fn a_nak_on_another_group_stops_nothing() {
             .any(|event| matches!(event, SourceEvent::Stop { .. }))
     };
     for packet in handshake(group(1), HandshakeFlag::Nak) {
-        assert!(reader.read(packet, now).is_empty());
+        assert!(reader.receive(packet, now).is_empty());
     }
     let events: Vec<_> = handshake(group(0), HandshakeFlag::Nak)
         .into_iter()
-        .flat_map(|packet| reader.read(packet, now))
+        .flat_map(|packet| reader.receive(packet, now))
         .collect();
     assert!(stops(&events), "{events:?}");
 }
@@ -173,9 +173,9 @@ fn a_nak_on_another_group_stops_nothing() {
 #[test]
 fn a_silence_is_told_at_the_deadline() {
     let mut reader = PacketReader::midi_clock();
-    reader.read(start(group(0)), at(0));
+    reader.receive(start(group(0)), at(0));
     for tick in 0..48 {
-        reader.read(clock(group(0)), at(tick * 20));
+        reader.receive(clock(group(0)), at(tick * 20));
     }
     let deadline = reader.deadline().unwrap();
     let after = Instant::from_micros(deadline.as_micros() + 1);
@@ -188,7 +188,7 @@ fn a_silence_is_told_at_the_deadline() {
 /// The events of the clocks of `on`, 20 ms apart from `from` on.
 fn clocks(reader: &mut PacketReader, on: Group, from: u64) -> Vec<SourceEvent> {
     (0..48)
-        .flat_map(|tick| reader.read(clock(on), at(from + tick * 20)))
+        .flat_map(|tick| reader.receive(clock(on), at(from + tick * 20)))
         .collect()
 }
 
@@ -210,12 +210,12 @@ fn a_pointer_is_not_disturbed_by_another_group() {
     let mut reader = PacketReader::midi_clock();
     // Eight MIDI beats are two quarter notes.
     let pointer = System::Common(Common::SongPositionPointer(U14::new(8).unwrap()));
-    reader.read(system(group(0), pointer), at(0));
+    reader.receive(system(group(0), pointer), at(0));
     for message in [RealTime::Stop, RealTime::Reset, RealTime::Start] {
-        reader.read(system(group(1), System::RealTime(message)), at(1));
+        reader.receive(system(group(1), System::RealTime(message)), at(1));
     }
     let proceed = system(group(0), System::RealTime(RealTime::Continue));
-    reader.read(proceed, at(2));
+    reader.receive(proceed, at(2));
     let events = clocks(&mut reader, group(0), 10);
     assert_eq!(start_position(&events), beats(2.0));
     assert_eq!(reader.group(), Some(group(0)));
@@ -224,8 +224,8 @@ fn a_pointer_is_not_disturbed_by_another_group() {
 #[test]
 fn a_stray_stop_between_a_start_and_its_clock_changes_nothing() {
     let mut reader = PacketReader::midi_clock();
-    reader.read(start(group(0)), at(0));
-    reader.read(system(group(1), System::RealTime(RealTime::Stop)), at(1));
+    reader.receive(start(group(0)), at(0));
+    reader.receive(system(group(1), System::RealTime(RealTime::Stop)), at(1));
     let events = clocks(&mut reader, group(0), 10);
     assert_eq!(start_position(&events), beats(0.0));
 }
@@ -234,7 +234,7 @@ fn a_stray_stop_between_a_start_and_its_clock_changes_nothing() {
 #[test]
 fn a_stray_start_starts_nothing_on_another_group() {
     let mut reader = PacketReader::midi_clock();
-    reader.read(start(group(1)), at(0));
+    reader.receive(start(group(1)), at(0));
     assert_eq!(reader.group(), None);
     let events = clocks(&mut reader, group(0), 10);
     assert_eq!(reader.group(), Some(group(0)));
@@ -250,7 +250,7 @@ fn a_stray_start_starts_nothing_on_another_group() {
 /// A reader whose group 0 plays, its last clock at 950 ms.
 fn playing() -> PacketReader {
     let mut reader = PacketReader::midi_clock();
-    reader.read(start(group(0)), at(0));
+    reader.receive(start(group(0)), at(0));
     clocks(&mut reader, group(0), 10);
     reader
 }
@@ -266,7 +266,7 @@ fn a_port_that_closes_loses_a_running_source_once() {
     assert_eq!(reader.on_close(at(970)), None);
     assert_eq!(PacketReader::midi_clock().on_close(at(0)), None);
     let mut stopped = playing();
-    stopped.read(system(group(0), System::RealTime(RealTime::Stop)), at(960));
+    stopped.receive(system(group(0), System::RealTime(RealTime::Stop)), at(960));
     assert_eq!(stopped.on_close(at(970)), None);
 }
 
@@ -276,7 +276,7 @@ fn a_device_after_a_closed_port_is_read_anew() {
     for (number, from) in [(0, 961), (1, 961), (0, 10_000), (1, 10_000)] {
         let mut reader = playing();
         reader.on_close(at(960));
-        reader.read(start(group(number)), at(from));
+        reader.receive(start(group(number)), at(from));
         let events = clocks(&mut reader, group(number), from + 1);
         assert_eq!(start_position(&events), beats(0.0), "{number} {from}");
         assert_eq!(reader.group(), Some(group(number)));
@@ -287,15 +287,15 @@ fn a_device_after_a_closed_port_is_read_anew() {
 #[test]
 fn a_stopped_device_gives_way_after_two_seconds() {
     let mut reader = playing();
-    reader.read(
+    reader.receive(
         system(group(0), System::RealTime(RealTime::Stop)),
         at(1_000),
     );
-    assert!(reader.read(clock(group(1)), at(2_999)).is_empty());
+    assert!(reader.receive(clock(group(1)), at(2_999)).is_empty());
     assert_eq!(reader.group(), Some(group(0)));
-    assert!(!reader.read(clock(group(1)), at(3_000)).is_empty());
+    assert!(!reader.receive(clock(group(1)), at(3_000)).is_empty());
     assert_eq!(reader.group(), Some(group(1)));
-    assert!(reader.read(clock(group(0)), at(3_001)).is_empty());
+    assert!(reader.receive(clock(group(0)), at(3_001)).is_empty());
 }
 
 /// A chosen device that falls silent is told lost before the one that takes over is read,
@@ -307,22 +307,22 @@ fn a_silent_device_is_lost_before_another_takes_over() {
         let deadline = reader.deadline().unwrap();
         let mut told = false;
         // The other has been playing all along, unheard.
-        reader.read(start(group(1)), at(20));
+        reader.receive(start(group(1)), at(20));
         for tick in 0..147 {
             let now = at(25 + tick * 20);
             if asked && !told && now > deadline {
                 told = reader.on_timeout(now).is_some();
                 assert!(told);
             }
-            assert!(reader.read(clock(group(1)), now).is_empty());
+            assert!(reader.receive(clock(group(1)), now).is_empty());
         }
-        let events = reader.read(clock(group(1)), at(2_965));
+        let events = reader.receive(clock(group(1)), at(2_965));
         assert_eq!(reader.group(), Some(group(1)), "{events:?}");
         let lost = SourceEvent::Lost { at: deadline };
         assert_eq!(events.first() == Some(&lost), !asked, "{events:?}");
         // It starts where it is by now, on its 148th clock.
         assert_eq!(start_position(&events), beats(147.0 / 24.0), "{events:?}");
-        let next = reader.read(clock(group(1)), at(2_985));
+        let next = reader.receive(clock(group(1)), at(2_985));
         assert_eq!(start_position(&next), None, "{next:?}");
     }
 }
@@ -331,11 +331,11 @@ fn a_silent_device_is_lost_before_another_takes_over() {
 #[test]
 fn a_stopped_device_that_takes_over_starts_when_it_says_so() {
     let mut reader = playing();
-    let events = reader.read(clock(group(1)), at(3_000));
+    let events = reader.receive(clock(group(1)), at(3_000));
     assert_eq!(reader.group(), Some(group(1)));
     assert_eq!(start_position(&events), None, "{events:?}");
-    reader.read(start(group(1)), at(3_010));
-    let events = reader.read(clock(group(1)), at(3_020));
+    reader.receive(start(group(1)), at(3_010));
+    let events = reader.receive(clock(group(1)), at(3_020));
     assert_eq!(start_position(&events), beats(0.0), "{events:?}");
 }
 
@@ -343,8 +343,8 @@ fn a_stopped_device_that_takes_over_starts_when_it_says_so() {
 #[test]
 fn a_takeover_can_give_three_events() {
     let mut reader = playing();
-    reader.read(start(group(1)), at(20));
-    let events = reader.read(clock(group(1)), at(3_000));
+    reader.receive(start(group(1)), at(20));
+    let events = reader.receive(clock(group(1)), at(3_000));
     assert!(
         matches!(
             events.as_slice(),
@@ -373,11 +373,11 @@ fn running_time_code_that_takes_over_starts_where_it_is() {
     // Four pieces to a frame of 40 ms.
     let mut starts = Vec::new();
     for n in 0..80 {
-        reader.read(piece(group(0), n), at(n * 10));
-        assert!(reader.read(piece(group(1), n), at(n * 10)).is_empty());
+        reader.receive(piece(group(0), n), at(n * 10));
+        assert!(reader.receive(piece(group(1), n), at(n * 10)).is_empty());
     }
     for n in 80..400 {
-        let events = reader.read(piece(group(1), n), at(n * 10));
+        let events = reader.receive(piece(group(1), n), at(n * 10));
         starts.extend(events.into_iter().filter_map(|event| match event {
             SourceEvent::Start { at, position } => Some((at, position)),
             _ => None,
@@ -399,7 +399,7 @@ fn running_time_code_that_takes_over_starts_where_it_is() {
 #[test]
 fn a_device_that_stopped_unheard_starts_nothing_when_it_takes_over() {
     let mut reader = playing();
-    reader.read(start(group(1)), at(20));
+    reader.receive(start(group(1)), at(20));
     clocks(&mut reader, group(1), 25);
     // It was unplugged, and comes back standing.
     let events = clocks(&mut reader, group(1), 9_000);
@@ -416,15 +416,15 @@ fn a_device_that_stopped_unheard_starts_nothing_when_it_takes_over() {
 fn a_device_that_starts_takes_over_from_one_that_stands() {
     let mut reader = PacketReader::midi_clock();
     for tick in 0..100 {
-        reader.read(clock(group(1)), at(tick * 20));
+        reader.receive(clock(group(1)), at(tick * 20));
     }
     assert_eq!(reader.group(), Some(group(1)));
-    reader.read(start(group(0)), at(2_000));
-    let events = reader.read(clock(group(0)), at(2_001));
+    reader.receive(start(group(0)), at(2_000));
+    let events = reader.receive(clock(group(0)), at(2_001));
     assert_eq!(reader.group(), Some(group(0)));
     assert_eq!(start_position(&events), beats(0.0), "{events:?}");
     // The keyboard keeps sending, and changes nothing.
-    assert!(reader.read(clock(group(1)), at(2_005)).is_empty());
+    assert!(reader.receive(clock(group(1)), at(2_005)).is_empty());
     assert_eq!(reader.group(), Some(group(0)));
 }
 
@@ -432,14 +432,14 @@ fn a_device_that_starts_takes_over_from_one_that_stands() {
 #[test]
 fn a_device_that_plays_on_does_not_take_over_when_the_chosen_one_stops() {
     let mut reader = playing();
-    reader.read(start(group(1)), at(20));
+    reader.receive(start(group(1)), at(20));
     clocks(&mut reader, group(1), 25);
-    reader.read(system(group(0), System::RealTime(RealTime::Stop)), at(990));
+    reader.receive(system(group(0), System::RealTime(RealTime::Stop)), at(990));
     for tick in 0..50 {
-        reader.read(clock(group(0)), at(1_000 + tick * 20));
+        reader.receive(clock(group(0)), at(1_000 + tick * 20));
         assert!(
             reader
-                .read(clock(group(1)), at(1_005 + tick * 20))
+                .receive(clock(group(1)), at(1_005 + tick * 20))
                 .is_empty()
         );
     }
@@ -458,8 +458,8 @@ fn a_device_that_came_back_after_its_loss_keeps_none_out() {
         Some(SourceEvent::Lost { .. })
     ));
     clocks(&mut reader, group(0), 5_000);
-    reader.read(start(group(1)), at(8_000));
-    let events = reader.read(clock(group(1)), at(8_001));
+    reader.receive(start(group(1)), at(8_000));
+    let events = reader.receive(clock(group(1)), at(8_001));
     assert_eq!(reader.group(), Some(group(1)));
     assert_eq!(start_position(&events), beats(0.0), "{events:?}");
 }
@@ -469,29 +469,29 @@ fn a_device_that_came_back_after_its_loss_keeps_none_out() {
 fn a_device_continues_from_its_place_when_it_takes_over() {
     let mut reader = PacketReader::midi_clock();
     for tick in 0..10 {
-        reader.read(clock(group(0)), at(tick * 20));
+        reader.receive(clock(group(0)), at(tick * 20));
     }
-    reader.read(start(group(1)), at(200));
-    reader.read(clock(group(1)), at(200));
-    reader.read(system(group(1), System::RealTime(RealTime::Stop)), at(210));
-    reader.read(start(group(0)), at(220));
-    reader.read(clock(group(0)), at(220));
+    reader.receive(start(group(1)), at(200));
+    reader.receive(clock(group(1)), at(200));
+    reader.receive(system(group(1), System::RealTime(RealTime::Stop)), at(210));
+    reader.receive(start(group(0)), at(220));
+    reader.receive(clock(group(0)), at(220));
     assert_eq!(reader.group(), Some(group(0)));
     // 48 clocks of a new start on group 1, unheard as group 0 plays, and then silence.
-    reader.read(start(group(1)), at(225));
+    reader.receive(start(group(1)), at(225));
     for tick in 0..48 {
-        reader.read(clock(group(0)), at(240 + tick * 20));
-        reader.read(clock(group(1)), at(245 + tick * 20));
+        reader.receive(clock(group(0)), at(240 + tick * 20));
+        reader.receive(clock(group(1)), at(245 + tick * 20));
     }
-    reader.read(
+    reader.receive(
         system(group(0), System::RealTime(RealTime::Stop)),
         at(1_300),
     );
-    reader.read(
+    reader.receive(
         system(group(1), System::RealTime(RealTime::Continue)),
         at(5_000),
     );
-    let events = reader.read(clock(group(1)), at(5_020));
+    let events = reader.receive(clock(group(1)), at(5_020));
     assert_eq!(reader.group(), Some(group(1)));
     assert_eq!(start_position(&events), beats(2.0), "{events:?}");
 }
@@ -507,14 +507,14 @@ fn has_a_place(events: &[SourceEvent]) -> bool {
 #[test]
 fn a_device_that_stopped_unheard_gives_no_place_when_it_takes_over() {
     let mut reader = playing();
-    reader.read(start(group(1)), at(20));
+    reader.receive(start(group(1)), at(20));
     clocks(&mut reader, group(1), 25);
-    reader.read(system(group(0), System::RealTime(RealTime::Stop)), at(990));
+    reader.receive(system(group(0), System::RealTime(RealTime::Stop)), at(990));
     let events = clocks(&mut reader, group(1), 9_000);
     assert_eq!(reader.group(), Some(group(1)));
     assert!(!has_a_place(&events), "{events:?}");
     // It goes on from the place it had reached, 48 clocks after its start.
-    reader.read(
+    reader.receive(
         system(group(1), System::RealTime(RealTime::Continue)),
         at(9_970),
     );
@@ -534,8 +534,8 @@ fn a_device_that_skipped_some_clocks_still_plays() {
             .iter()
             .any(|event| matches!(event, SourceEvent::Stop { .. }));
         assert_eq!(stopped, !keeps, "{gap}: {events:?}");
-        reader.read(start(group(1)), at(1_900 + gap));
-        reader.read(clock(group(1)), at(1_901 + gap));
+        reader.receive(start(group(1)), at(1_900 + gap));
+        reader.receive(clock(group(1)), at(1_901 + gap));
         assert_eq!(reader.group(), Some(group(u8::from(!keeps))), "{gap}");
     }
 }
@@ -548,8 +548,8 @@ fn a_device_that_starts_does_not_wait_for_one_that_is_lost() {
         if told {
             assert!(reader.on_timeout(at(1_300)).is_some());
         }
-        reader.read(start(group(1)), at(1_400));
-        let events = reader.read(clock(group(1)), at(1_401));
+        reader.receive(start(group(1)), at(1_400));
+        let events = reader.receive(clock(group(1)), at(1_401));
         assert_eq!(reader.group(), Some(group(1)), "{told}");
         assert_eq!(start_position(&events), beats(0.0), "{told}: {events:?}");
     }
@@ -560,8 +560,8 @@ fn a_device_that_starts_does_not_wait_for_one_that_is_lost() {
 #[test]
 fn a_start_after_a_loss_waits_out_a_silence() {
     let mut reader = playing();
-    reader.read(start(group(0)), at(5_000));
-    let events = reader.read(clock(group(0)), at(7_100));
+    reader.receive(start(group(0)), at(5_000));
+    let events = reader.receive(clock(group(0)), at(7_100));
     let stop = SourceEvent::Stop {
         at: at(7_100),
         position: None,
@@ -577,14 +577,14 @@ fn taken_from(mut reader: PacketReader, device: Recipient) -> (bool, bool) {
     let message = Universal::RealTime(Universally::MidiTimeCode(mtc::Message::FullMessage(time)));
     let mut located = Vec::new();
     for packet in sysex_to(device, group(0), message) {
-        located.extend(reader.read(packet, at(0)));
+        located.extend(reader.receive(packet, at(0)));
     }
     // Two cycles of Quarter Frames start it.
     for piece in 0..16 {
         let cycle = TimeCode::from_frame_count(125 + 2 * (piece / 8), Rate::Fps25);
         let frame = cycle.quarter_frames().frames()[(piece % 8) as usize];
         let message = System::Common(Common::QuarterFrame(frame));
-        reader.read(system(group(0), message), at(10 + piece * 10));
+        reader.receive(system(group(0), message), at(10 + piece * 10));
     }
     let nak = sample_dump::Message::Handshake(Handshake {
         flag: HandshakeFlag::Nak,
@@ -596,7 +596,7 @@ fn taken_from(mut reader: PacketReader, device: Recipient) -> (bool, bool) {
         group(0),
         Universal::NonRealTime(NonRealTime::SampleDump(nak)),
     ) {
-        stopped.extend(reader.read(packet, at(170)));
+        stopped.extend(reader.receive(packet, at(170)));
     }
     (
         matches!(located.as_slice(), [SourceEvent::Locate { .. }]),

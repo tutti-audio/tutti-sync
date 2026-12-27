@@ -157,7 +157,7 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
             && ORIGIN + START + sent <= time
         {
             messages.next();
-            for event in reader.read(message, instant(ORIGIN + START + sent)) {
+            for event in reader.receive(message, instant(ORIGIN + START + sent)) {
                 follower.source(event);
             }
         }

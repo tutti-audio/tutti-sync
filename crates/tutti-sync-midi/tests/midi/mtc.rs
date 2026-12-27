@@ -54,7 +54,7 @@ impl Cable {
     }
 
     fn piece(&mut self, piece: QuarterFrame) -> Vec<SourceEvent> {
-        let events = self.reader.quarter_frame(piece, instant(self.time));
+        let events = self.reader.receive_quarter_frame(piece, instant(self.time));
         self.time += self.period;
         events.to_vec()
     }
@@ -73,7 +73,10 @@ impl Cable {
     }
 
     fn full(&mut self, time: TimeCode) -> Vec<SourceEvent> {
-        let events = self.reader.full_message(time, instant(self.time)).to_vec();
+        let events = self
+            .reader
+            .receive_full_message(time, instant(self.time))
+            .to_vec();
         self.time += self.period;
         events
     }
@@ -84,7 +87,7 @@ impl Cable {
             packet: U7::new(5).unwrap(),
         };
         self.reader
-            .handshake(handshake, instant(self.time))
+            .receive_handshake(handshake, instant(self.time))
             .to_vec()
     }
 }
@@ -435,7 +438,7 @@ fn one_piece_out_of_place_is_passed_over() {
         events.extend(cable.piece(*piece));
     }
     events.extend(cable.cycles(rate, &[108]));
-    assert!(!cable.reader.reversed());
+    assert!(!cable.reader.is_reversed());
     assert!(starts(&events).is_empty() && stops(&events).is_empty());
     let (time, _) = *readings(&events).last().unwrap();
     assert!(close(time, 109.75 / 25.0), "{time}");
@@ -489,14 +492,14 @@ fn reverse_stops_it_and_locates() {
             events.extend(cable.piece(piece));
         }
     }
-    assert!(cable.reader.reversed());
+    assert!(cable.reader.is_reversed());
     assert_eq!(stops(&events).len(), 1);
     assert!(close(stops(&events)[0].unwrap(), 105.75 / 25.0));
     assert_eq!(locates(&events), [102.0 / 25.0, 100.0 / 25.0]);
     assert!(starts(&events).is_empty());
 
     let events = cable.cycles(rate, &advancing(100, 3));
-    assert!(!cable.reader.reversed());
+    assert!(!cable.reader.is_reversed());
     assert_eq!(starts(&events).len(), 1);
 }
 
@@ -516,13 +519,13 @@ fn uneven_quarter_frames_start_before_they_give_a_time() {
         let (mut micros, mut playing) = (0, false);
         // After a jump one cycle is enough to start.
         let time = TimeCode::from_frame_count(0, Rate::Fps25);
-        reader.full_message(time, Instant::from_micros(0));
+        reader.receive_full_message(time, Instant::from_micros(0));
         for n in 0..64 {
             let cycle = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25).quarter_frames();
             // Pieces that come in bunches, as over a network.
             micros += [100, 10_000, 45_000][below(3) as usize] + below(2_000);
             let at = Instant::from_micros(micros);
-            let events = reader.quarter_frame(cycle.frames()[(n % 8) as usize], at);
+            let events = reader.receive_quarter_frame(cycle.frames()[(n % 8) as usize], at);
             for event in events {
                 match event {
                     SourceEvent::Start { .. } => {

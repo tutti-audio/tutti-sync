@@ -31,7 +31,7 @@ fn main() {
 
     // For each System message of the input, with the time it arrived.
     for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] {
-        for event in reader.read(Message::RealTime(message), Instant::from_micros(micros)) {
+        for event in reader.receive(Message::RealTime(message), Instant::from_micros(micros)) {
             follower.source(event);
         }
     }

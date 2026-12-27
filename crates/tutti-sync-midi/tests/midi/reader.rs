@@ -37,7 +37,7 @@ fn pointer(midi_beats: u16) -> Message {
 fn feed(reader: &mut ClockReader, numbers: core::ops::Range<u32>) -> Option<f64> {
     let mut beat = None;
     for n in numbers {
-        for event in reader.read(clock(), at(f64::from(n))) {
+        for event in reader.receive(clock(), at(f64::from(n))) {
             if let SourceEvent::Timing {
                 reading: Reading::Song { beat: read, .. },
                 ..
@@ -53,7 +53,7 @@ fn feed(reader: &mut ClockReader, numbers: core::ops::Range<u32>) -> Option<f64>
 /// A reader of a source that started on clock 0 and has sent `clocks` clocks.
 fn playing(clocks: u32) -> ClockReader {
     let mut reader = ClockReader::new();
-    reader.read(start(), at(0.0));
+    reader.receive(start(), at(0.0));
     feed(&mut reader, 0..clocks);
     reader
 }
@@ -84,8 +84,8 @@ fn started(events: &[SourceEvent]) -> f64 {
 fn a_start_takes_effect_on_the_next_clock() {
     let mut reader = ClockReader::new();
     assert_eq!(feed(&mut reader, 0..10), None);
-    assert!(reader.read(start(), at(10.0)).is_empty());
-    let events = reader.read(clock(), at(10.0));
+    assert!(reader.receive(start(), at(10.0)).is_empty());
+    let events = reader.receive(clock(), at(10.0));
     assert_eq!(started(&events), 0.0);
     assert!(matches!(
         events[1],
@@ -104,7 +104,7 @@ fn a_start_takes_effect_on_the_next_clock() {
 #[test]
 fn a_tempo_comes_with_the_first_period() {
     let mut reader = ClockReader::new();
-    let first = reader.read(clock(), at(0.0));
+    let first = reader.receive(clock(), at(0.0));
     assert!(matches!(
         first[..],
         [SourceEvent::Timing {
@@ -112,7 +112,7 @@ fn a_tempo_comes_with_the_first_period() {
             ..
         }]
     ));
-    let second = reader.read(clock(), at(1.0));
+    let second = reader.receive(clock(), at(1.0));
     let [
         SourceEvent::Timing {
             reading: Reading::Song {
@@ -134,7 +134,7 @@ fn a_tempo_comes_with_the_first_period() {
 #[test]
 fn a_continue_resumes_where_the_stop_left_the_source() {
     let mut reader = playing(48);
-    let events = reader.read(stop(), at(47.5));
+    let events = reader.receive(stop(), at(47.5));
     assert_eq!(
         events[..],
         [SourceEvent::Stop {
@@ -142,7 +142,7 @@ fn a_continue_resumes_where_the_stop_left_the_source() {
             position: Some(Position::Song(Beat::new(2.0)))
         }]
     );
-    let idle = reader.read(clock(), at(48.0));
+    let idle = reader.receive(clock(), at(48.0));
     assert!(matches!(
         idle[..],
         [SourceEvent::Timing {
@@ -154,8 +154,8 @@ fn a_continue_resumes_where_the_stop_left_the_source() {
         }]
     ));
     assert_eq!(feed(&mut reader, 49..60), None);
-    reader.read(resume(), at(59.5));
-    let events = reader.read(clock(), at(60.0));
+    reader.receive(resume(), at(59.5));
+    let events = reader.receive(clock(), at(60.0));
     assert_eq!(started(&events), 2.0);
     assert_beat(feed(&mut reader, 61..85), 48.0 + 24.0);
 }
@@ -164,42 +164,42 @@ fn a_continue_resumes_where_the_stop_left_the_source() {
 fn a_pointer_moves_a_stopped_source() {
     let mut reader = ClockReader::new();
     feed(&mut reader, 0..4);
-    let events = reader.read(pointer(10), at(4.0));
+    let events = reader.receive(pointer(10), at(4.0));
     assert_eq!(
         events[..],
         [SourceEvent::Locate {
             position: Position::Song(Beat::new(2.5))
         }]
     );
-    reader.read(resume(), at(4.5));
-    assert_eq!(started(&reader.read(clock(), at(5.0))), 2.5);
+    reader.receive(resume(), at(4.5));
+    assert_eq!(started(&reader.receive(clock(), at(5.0))), 2.5);
     assert_beat(feed(&mut reader, 6..29), 60.0 + 23.0);
     // A Start is from the top, whatever the pointer said.
-    reader.read(stop(), at(28.5));
-    reader.read(pointer(10), at(29.0));
-    reader.read(start(), at(29.5));
-    assert_eq!(started(&reader.read(clock(), at(30.0))), 0.0);
+    reader.receive(stop(), at(28.5));
+    reader.receive(pointer(10), at(29.0));
+    reader.receive(start(), at(29.5));
+    assert_eq!(started(&reader.receive(clock(), at(30.0))), 0.0);
 }
 
 /// Between a Continue and its clock the source has not moved yet.
 #[test]
 fn a_pointer_after_a_continue_moves_where_it_starts() {
     let mut reader = playing(12);
-    reader.read(stop(), at(11.5));
-    reader.read(resume(), at(12.0));
-    reader.read(pointer(16), at(12.2));
-    assert_eq!(started(&reader.read(clock(), at(13.0))), 4.0);
+    reader.receive(stop(), at(11.5));
+    reader.receive(resume(), at(12.0));
+    reader.receive(pointer(16), at(12.2));
+    assert_eq!(started(&reader.receive(clock(), at(13.0))), 4.0);
 }
 
 #[test]
 fn a_pointer_while_playing_is_counted_and_not_acted_on() {
     let mut reader = playing(24);
-    assert!(reader.read(pointer(64), at(23.5)).is_empty());
+    assert!(reader.receive(pointer(64), at(23.5)).is_empty());
     assert_beat(feed(&mut reader, 24..48), 47.0);
-    reader.read(stop(), at(47.5));
-    reader.read(start(), at(47.6));
-    assert!(reader.read(pointer(64), at(47.7)).is_empty());
-    assert_eq!(started(&reader.read(clock(), at(48.0))), 0.0);
+    reader.receive(stop(), at(47.5));
+    reader.receive(start(), at(47.6));
+    assert!(reader.receive(pointer(64), at(47.7)).is_empty());
+    assert_eq!(started(&reader.receive(clock(), at(48.0))), 0.0);
     assert_eq!(reader.counts().ignored_pointers, 2);
 }
 
@@ -207,18 +207,18 @@ fn a_pointer_while_playing_is_counted_and_not_acted_on() {
 #[test]
 fn a_pointer_after_a_start_is_not_acted_on() {
     let mut reader = ClockReader::new();
-    reader.read(start(), at(0.0));
-    assert!(reader.read(pointer(64), at(0.5)).is_empty());
-    assert_eq!(started(&reader.read(clock(), at(1.0))), 0.0);
+    reader.receive(start(), at(0.0));
+    assert!(reader.receive(pointer(64), at(0.5)).is_empty());
+    assert_eq!(started(&reader.receive(clock(), at(1.0))), 0.0);
     assert_eq!(reader.counts().ignored_pointers, 1);
 }
 
 #[test]
 fn a_stop_before_its_clock_cancels_a_start() {
     let mut reader = ClockReader::new();
-    reader.read(start(), at(0.0));
-    assert!(reader.read(stop(), at(0.5)).is_empty());
-    let events = reader.read(clock(), at(1.0));
+    reader.receive(start(), at(0.0));
+    assert!(reader.receive(stop(), at(0.5)).is_empty());
+    let events = reader.receive(clock(), at(1.0));
     assert!(matches!(
         events[..],
         [SourceEvent::Timing {
@@ -232,9 +232,9 @@ fn a_stop_before_its_clock_cancels_a_start() {
 #[test]
 fn a_start_or_a_continue_while_playing_does_nothing() {
     let mut reader = playing(36);
-    reader.read(resume(), at(35.5));
+    reader.receive(resume(), at(35.5));
     assert_beat(feed(&mut reader, 36..48), 47.0);
-    reader.read(start(), at(47.5));
+    reader.receive(start(), at(47.5));
     assert_beat(feed(&mut reader, 48..60), 59.0);
 }
 
@@ -243,8 +243,8 @@ fn a_start_or_a_continue_while_playing_does_nothing() {
 #[test]
 fn a_pointer_a_continue_and_three_clocks_give_the_27th_clock() {
     let mut reader = ClockReader::new();
-    reader.read(pointer(4), at(0.0));
-    reader.read(resume(), at(0.5));
+    reader.receive(pointer(4), at(0.0));
+    reader.receive(resume(), at(0.5));
     assert_beat(feed(&mut reader, 1..4), 26.0);
 }
 
@@ -254,21 +254,21 @@ fn a_reset_stops_the_source_at_the_start() {
     let reset = Message::RealTime(RealTime::Reset);
     let mut reader = playing(48);
     assert_eq!(
-        reader.read(reset, at(47.5))[..],
+        reader.receive(reset, at(47.5))[..],
         [SourceEvent::Stop {
             at: at(47.5),
             position: Some(Position::Song(Beat::ZERO))
         }]
     );
-    reader.read(pointer(16), at(47.6));
+    reader.receive(pointer(16), at(47.6));
     assert_eq!(
-        reader.read(reset, at(47.7))[..],
+        reader.receive(reset, at(47.7))[..],
         [SourceEvent::Locate {
             position: Position::Song(Beat::ZERO)
         }]
     );
-    reader.read(resume(), at(47.8));
-    assert_eq!(started(&reader.read(clock(), at(48.0))), 0.0);
+    reader.receive(resume(), at(47.8));
+    assert_eq!(started(&reader.receive(clock(), at(48.0))), 0.0);
 }
 
 /// Clocks sent while stopped are on one grid; the clock after a Start half a period off it is
@@ -277,8 +277,8 @@ fn a_reset_stops_the_source_at_the_start() {
 fn the_start_clock_sets_the_phase_anew() {
     let mut reader = ClockReader::new();
     feed(&mut reader, 0..48);
-    reader.read(start(), at(48.0));
-    let events = reader.read(clock(), at(48.5));
+    reader.receive(start(), at(48.0));
+    let events = reader.receive(clock(), at(48.5));
     assert_eq!(started(&events), 0.0);
     assert!(matches!(
         events[1],
@@ -291,7 +291,7 @@ fn the_start_clock_sets_the_phase_anew() {
         }
     ));
     let mut second = None;
-    for event in reader.read(clock(), at(49.5)) {
+    for event in reader.receive(clock(), at(49.5)) {
         if let SourceEvent::Timing {
             reading: Reading::Song { beat, .. },
             ..
@@ -335,7 +335,7 @@ fn silence_while_stopped_is_no_loss() {
 #[test]
 fn the_position_after_a_silence_counts_it() {
     let mut reader = playing(48);
-    let events = reader.read(clock(), at(72.0));
+    let events = reader.receive(clock(), at(72.0));
     assert!(matches!(events[0], SourceEvent::Lost { .. }));
     assert!(matches!(
         events[1],
@@ -355,7 +355,7 @@ fn a_continue_after_a_silence_starts_the_source_again() {
     assert!(reader.on_timeout(at(60.0)).is_some());
     // Its clocks come back first, as from a source that sends them while stopped.
     feed(&mut reader, 96..120);
-    let events = reader.read(resume(), at(119.5));
+    let events = reader.receive(resume(), at(119.5));
     assert_eq!(
         events[..],
         [SourceEvent::Stop {
@@ -363,14 +363,14 @@ fn a_continue_after_a_silence_starts_the_source_again() {
             position: None
         }]
     );
-    assert_eq!(started(&reader.read(clock(), at(120.0))), 2.0);
+    assert_eq!(started(&reader.receive(clock(), at(120.0))), 2.0);
 }
 
 /// A message after a silence gives the loss first, then what it says.
 #[test]
 fn a_pointer_after_a_silence_moves_the_source() {
     let mut reader = playing(48);
-    let events = reader.read(pointer(64), at(96.0));
+    let events = reader.receive(pointer(64), at(96.0));
     assert!(matches!(
         events[..],
         [
@@ -387,8 +387,8 @@ fn a_pointer_after_a_silence_moves_the_source() {
 #[test]
 fn a_start_after_a_silence_ends_the_doubt() {
     let mut reader = playing(48);
-    reader.read(start(), at(96.0));
+    reader.receive(start(), at(96.0));
     feed(&mut reader, 96..108);
-    assert!(reader.read(pointer(64), at(107.5)).is_empty());
+    assert!(reader.receive(pointer(64), at(107.5)).is_empty());
     assert_eq!(reader.counts().ignored_pointers, 1);
 }

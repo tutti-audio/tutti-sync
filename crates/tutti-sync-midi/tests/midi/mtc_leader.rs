@@ -125,7 +125,7 @@ fn follow(leader: Leader) -> Measured {
             && arrival <= time
         {
             messages.next();
-            events.extend(reader.quarter_frame(piece, instant(arrival)));
+            events.extend(reader.receive_quarter_frame(piece, instant(arrival)));
         }
         events.extend(reader.on_timeout(instant(time)));
         for event in events {

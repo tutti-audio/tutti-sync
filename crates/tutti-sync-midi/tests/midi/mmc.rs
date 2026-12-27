@@ -25,7 +25,7 @@ pub(crate) fn message(to: u8, commands: &[u8]) -> Read {
 }
 
 fn send(reader: &mut MmcReader, to: u8, commands: &[u8]) -> Vec<MmcRequest> {
-    reader.message(&message(to, commands)).collect()
+    reader.receive(&message(to, commands)).collect()
 }
 
 fn located(requests: &[MmcRequest]) -> f64 {
@@ -237,7 +237,7 @@ fn a_broken_segmented_string_is_counted() {
 fn an_unread_message_still_takes_effect() {
     let mut reader = reader(1, labels(0, 0, 0, 0));
     let assign = message(0x7F, &[0x52, 0x03, 0x00, 0x10, 0x01, 0x0A]);
-    let _ = reader.message(&assign);
+    let _ = reader.receive(&assign);
     assert_eq!(reader.losses().refused, 0);
     assert_eq!(send(&mut reader, 0x10, &[0x02]), [MmcRequest::Play]);
 }
@@ -249,6 +249,6 @@ fn other_messages_ask_nothing() {
     // A time code Full Message.
     let bytes = [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x61, 0x02, 0x03, 0x04, 0xF7];
     let full = read(sysex7::Message::try_from(&bytes[..]).unwrap());
-    assert_eq!(reader.message(&full).count(), 0);
+    assert_eq!(reader.receive(&full).count(), 0);
     assert_eq!(reader.losses().refused, 0);
 }

@@ -28,16 +28,16 @@ fn reading_messages_does_not_allocate() {
     let mut reader = ClockReader::new();
     assert_no_alloc(|| {
         let mut micros = 0;
-        reader.read(Message::RealTime(RealTime::Start), Instant::from_micros(0));
+        reader.receive(Message::RealTime(RealTime::Start), Instant::from_micros(0));
         for _ in 0..48 {
-            reader.read(clock, Instant::from_micros(micros));
+            reader.receive(clock, Instant::from_micros(micros));
             micros += 20_833;
         }
         micros += 1_000_000;
         core::hint::black_box(reader.on_timeout(Instant::from_micros(micros)));
         for message in messages.into_iter().cycle().take(28) {
             micros += 20_833;
-            core::hint::black_box(reader.read(message, Instant::from_micros(micros)));
+            core::hint::black_box(reader.receive(message, Instant::from_micros(micros)));
         }
         core::hint::black_box((reader.deadline(), reader.counts()));
     });
@@ -64,23 +64,23 @@ fn reading_time_code_does_not_allocate() {
         };
         for count in [100, 102, 104, 104, 104, 106, 900, 902] {
             for piece in pieces(count) {
-                core::hint::black_box(reader.quarter_frame(piece, now()));
+                core::hint::black_box(reader.receive_quarter_frame(piece, now()));
             }
         }
         let cue = TimeCode::from_frame_count(2000, Rate::Fps25);
-        core::hint::black_box(reader.full_message(cue, now()));
+        core::hint::black_box(reader.receive_full_message(cue, now()));
         for piece in pieces(2000) {
-            core::hint::black_box(reader.quarter_frame(piece, now()));
+            core::hint::black_box(reader.receive_quarter_frame(piece, now()));
         }
-        core::hint::black_box(reader.handshake(handshake, now()));
+        core::hint::black_box(reader.receive_handshake(handshake, now()));
         for count in [300, 298, 296] {
             for piece in pieces(count).into_iter().rev() {
-                core::hint::black_box(reader.quarter_frame(piece, now()));
+                core::hint::black_box(reader.receive_quarter_frame(piece, now()));
             }
         }
         for count in [300, 302, 304] {
             for piece in pieces(count) {
-                core::hint::black_box(reader.quarter_frame(piece, now()));
+                core::hint::black_box(reader.receive_quarter_frame(piece, now()));
             }
         }
         core::hint::black_box(reader.on_timeout(Instant::from_micros(10_000_000)));
@@ -104,7 +104,7 @@ fn reading_machine_control_does_not_allocate() {
     let requests = assert_no_alloc(|| {
         let mut requests = 0;
         for message in &messages {
-            requests += reader.message(message).count();
+            requests += reader.receive(message).count();
         }
         core::hint::black_box(reader.losses());
         requests
@@ -135,7 +135,7 @@ fn reading_packets_does_not_allocate() {
     }
     assert_no_alloc(|| {
         for packet in packets {
-            core::hint::black_box(reader.read(packet, Instant::from_micros(0)));
+            core::hint::black_box(reader.receive(packet, Instant::from_micros(0)));
         }
         core::hint::black_box(reader.on_timeout(Instant::from_micros(1_000_000)));
         // One group runs, another takes its place after a silence, and the port closes.
@@ -147,7 +147,7 @@ fn reading_packets_does_not_allocate() {
             let packet = Ump::from(tutti_sync_midi::tutti_sync::tutti_ump::Message::System(
                 group, message,
             ));
-            core::hint::black_box(reader.read(packet, Instant::from_micros(micros)));
+            core::hint::black_box(reader.receive(packet, Instant::from_micros(micros)));
             assert_eq!(reader.group(), Some(group));
         }
         core::hint::black_box(reader.on_close(Instant::from_micros(6_000_000)));

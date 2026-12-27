@@ -13,7 +13,7 @@ pub type ClockEvents = ArrayVec<SourceEvent, 3>;
 
 /// What a [`ClockReader`] has counted since it was made: messages lost, late or out of place.
 ///
-/// See [`ClockReader::read`] for an example.
+/// See [`ClockReader::receive`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ClockCounts {
     /// What its [`Ticks`] counted of the Timing Clocks.
@@ -42,10 +42,10 @@ pub struct ClockCounts {
 ///
 /// let mut reader = ClockReader::new();
 /// let at = Instant::from_micros(1_000);
-/// assert!(reader.read(Message::RealTime(RealTime::Start), at).is_empty());
+/// assert!(reader.receive(Message::RealTime(RealTime::Start), at).is_empty());
 ///
 /// // The first clock is where the source starts.
-/// let events = reader.read(Message::RealTime(RealTime::TimingClock), at);
+/// let events = reader.receive(Message::RealTime(RealTime::TimingClock), at);
 /// assert_eq!(events[0], SourceEvent::Start { at, position: Position::Song(Beat::ZERO) });
 /// ```
 ///
@@ -126,17 +126,17 @@ impl ClockReader {
     ///
     /// // Four sixteenth notes are one beat.
     /// let pointer = Message::Common(Common::SongPositionPointer(U14::new(4).unwrap()));
-    /// assert_eq!(reader.read(pointer, at)[0], SourceEvent::Locate { position: second });
+    /// assert_eq!(reader.receive(pointer, at)[0], SourceEvent::Locate { position: second });
     ///
-    /// reader.read(Message::RealTime(RealTime::Continue), at);
-    /// let events = reader.read(Message::RealTime(RealTime::TimingClock), at);
+    /// reader.receive(Message::RealTime(RealTime::Continue), at);
+    /// let events = reader.receive(Message::RealTime(RealTime::TimingClock), at);
     /// assert_eq!(events[0], SourceEvent::Start { at, position: second });
     ///
     /// // A pointer while it plays is not acted on.
-    /// assert!(reader.read(pointer, at).is_empty());
+    /// assert!(reader.receive(pointer, at).is_empty());
     /// assert_eq!(reader.counts().ignored_pointers, 1);
     /// ```
-    pub fn read(&mut self, message: Message, at: Instant) -> ClockEvents {
+    pub fn receive(&mut self, message: Message, at: Instant) -> ClockEvents {
         let mut events = ClockEvents::new();
         events.extend(self.on_timeout(at));
         if message == Message::RealTime(RealTime::TimingClock) {
@@ -163,10 +163,10 @@ impl ClockReader {
     /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
     ///
     /// let mut reader = ClockReader::new();
-    /// reader.read(Message::RealTime(RealTime::Start), Instant::from_micros(0));
+    /// reader.receive(Message::RealTime(RealTime::Start), Instant::from_micros(0));
     /// for n in 0..48 {
     ///     let at = Instant::from_micros(n * 20_000);
-    ///     reader.read(Message::RealTime(RealTime::TimingClock), at);
+    ///     reader.receive(Message::RealTime(RealTime::TimingClock), at);
     /// }
     ///
     /// // Four periods are 80 ms, so the least silence of 100 ms applies.
