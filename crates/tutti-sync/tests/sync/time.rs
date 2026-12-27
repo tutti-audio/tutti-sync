@@ -385,3 +385,37 @@ fn a_locate_after_the_freewheel_moves_the_transport() {
     assert!((stopped_beat(&rig) - 7.0).abs() < 1e-9);
     assert_eq!(rig.follower.status().following, Following::Armed);
 }
+
+/// A pause and a continue at the same place, with no locate: a clip goes on where the app's
+/// map puts that place, not where it was paused.
+#[test]
+fn a_time_code_continued_where_it_paused_is_at_the_songs_time() {
+    let mut rig = Rig::of(CODE, song(), None);
+    let tape = Tape::play(&rig, 0.0, 1.05);
+    tape.roll(&mut rig, 1_000);
+    let seconds = |rig: &Rig, beat: f64| published(rig).seconds_at(Beat::new(beat)).get();
+    // Played at the tape's speed, the first beats took less than the song gives them.
+    let song_seconds = song().seconds_at(Beat::new(8.0)).get();
+    assert!(seconds(&rig, 8.0) < song_seconds - 0.1);
+    let at = tape.time(rig.time());
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        position: Some(Position::Time(Seconds::new(at))),
+    };
+    rig.step(&[stop]);
+    for _ in 0..20 {
+        rig.step(&[]);
+    }
+    let paused = stopped_beat(&rig);
+    assert_eq!(published(&rig), &song());
+    let tape = Tape::play(&rig, at, 1.0);
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Time(Seconds::new(at)),
+    };
+    rig.step(&[start, tape.reading(&rig)]);
+    tape.roll(&mut rig, 10);
+    assert!(rig.playing());
+    assert!(rig.beat_at(Frame::new(rig.now)) - paused < 1.0);
+    assert!((seconds(&rig, 8.0) - song_seconds).abs() < 1e-6);
+}

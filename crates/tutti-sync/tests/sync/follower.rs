@@ -267,7 +267,11 @@ fn a_stop_pauses_on_the_source_position() {
     let at = At::Frame(rig.target());
     let commands = rig.step(&[stop]);
     // The beats after 16 are to play at the tempo now, not at what corrections gave them.
-    assert_eq!(tempo_sent(&commands), Some(120.0));
+    let sent = commands.iter().find_map(|command| match command {
+        Command::Tempo { map, .. } => Some(map.tempo_at(Beat::new(16.0))),
+        _ => None,
+    });
+    assert_eq!(sent, Some(bpm(120.0)));
     assert_eq!(
         commands[1..],
         [
@@ -298,10 +302,8 @@ fn a_stop_pauses_on_the_source_position() {
     rig.step(&[idle]);
     idle_blocks(&mut rig);
     assert!(!rig.playing());
-    assert_eq!(
-        rig.machine.transport().tempo_map().constant_tempo(),
-        Some(bpm(90.0))
-    );
+    let map = rig.machine.transport().tempo_map();
+    assert_eq!(map.tempo_at(Beat::new(16.0)), bpm(90.0));
 }
 
 /// Thirty blocks with no events.

@@ -349,18 +349,35 @@ struct Source {
 /// A correction changes the tempo from the frame it takes effect, and leaves the map before the
 /// playhead as it was played. So the seconds between two beats already played stay the time that
 /// passed between them, and nothing placed by the seconds since a beat moves, such as a clip at
-/// recording speed. This is so for every beat since the follower last moved the transport: a move
-/// or a stopped transport has no past to keep, and gets a map without one.
+/// recording speed.
 ///
-/// A map does not grow without end. It keeps a point for each of the latest 512 corrections, 128 s
-/// or more of a locked source, and 512 points for all that is older. There, two neighbouring
+/// **With a source that states beats**, that is so through stops and moves too: a beat keeps its
+/// time until the song plays it again. A clip paused and continued goes on where it was, and after
+/// a move it is where the beats moved over put it. A move back forgets the tempos from the beat
+/// moved to, and they are not replayed.
+///
+/// **With a source that states a time**, your own map says where each time is. So a move goes back
+/// to your map as it is, and so does a stop. A clip then is where your song has it, as if you had
+/// moved there with no source. That includes a pause and continue at the same place: the clip
+/// does not go on where it was paused but where the song puts that place. The two differ by as
+/// much as the source ran off your song's speed since the clip started, 0.6 s for a minute at 1 %
+/// off.
+///
+/// While armed, your own loop plays on. After a wrap, the loop's start plays at the tempo it had
+/// there, until the next correction: up to 250 ms.
+///
+/// A map does not grow without end. Of the points the corrections added, it keeps the latest 512,
+/// 128 s or more of a locked source, and up to 512 for all that is older. There, two neighbouring
 /// stretches become one that takes the same seconds, so no beat outside them moves. A beat inside
 /// moves by no more than the source strayed from a steady pace there. Over an hour that is under a
 /// millisecond for a clock that jitters by 0.07 %, 2 ms for one that jitters by 0.2 %, and 140 ms
-/// for one whose tempo swings between 120 and 180 bpm every minute.
+/// for one whose tempo swings between 120 and 180 bpm every minute. The points of your own map
+/// stay as they are.
 ///
-/// Read the tempo ahead as [`tempo_at`](TempoMap::tempo_at) the playhead.
-/// [`constant_tempo`](TempoMap::constant_tempo) is `None` once there is a past.
+/// Read the tempo ahead as [`tempo_at`](TempoMap::tempo_at) the playhead. A following transport's
+/// tempo is not constant: [`constant_tempo`](TempoMap::constant_tempo) is `None` once there is a
+/// past. So a node that rests while the tempo is constant, such as a synced LFO or delay, works
+/// all the time.
 ///
 /// # Where the commands go
 ///
@@ -831,11 +848,14 @@ impl Follower {
         // Where the transport is when these commands take effect.
         let playhead = seek_to.unwrap_or_else(|| transport.position_at(target).beat);
         let playhead = Beat::new(playhead.get().max(0.0));
+        // A time source says where a time is by the app's map, so a move or a stop goes back to
+        // that map whole. A source that states beats says nothing of the past, which stays.
+        let starts_anew = self.source.timed && (seek_to.is_some() || !rolls);
+        let compare_from = if starts_anew { Beat::ZERO } else { playhead };
         if let Some(next) = tempo
-            && !is_near(transport.tempo_map(), &next, playhead)
+            && !is_near(transport.tempo_map(), &next, compare_from)
         {
-            // A move or a stopped transport leaves no past to keep.
-            let map = if seek_to.is_some() || !rolls {
+            let map = if starts_anew {
                 self.past.clear();
                 Some(next)
             } else {

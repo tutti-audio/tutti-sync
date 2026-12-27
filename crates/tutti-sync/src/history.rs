@@ -5,13 +5,13 @@
 //! on at the playhead, and the points before it pile up, one for each correction. Past
 //! [`POINTS`] of them, two stretches of the older ones are merged into one of the same length in
 //! seconds. That moves no beat outside the two, and those inside by no more than the bound kept
-//! here.
+//! here. Only the points that corrections added are merged, not those of the app's map.
 
 use alloc::vec::Vec;
 use tutti_timeline::tutti_tempo::{TempoMap, TempoPoint, Transition};
 use tutti_units::{Beat, BeatDuration, Bpm};
 
-/// The most points a map keeps before the playhead.
+/// The most points of corrections a map keeps before the playhead.
 const POINTS: usize = 1024;
 /// How many of the latest of them are never merged: 128 s of corrections 250 ms apart.
 const EXACT: usize = 512;
@@ -21,18 +21,18 @@ const SAME: f64 = 1e-9;
 /// The least change of tempo worth a command, in beats per minute.
 const TEMPO_STEP: f64 = 0.01;
 
-/// How far the merged stretches of a map are from what was played.
+/// The points that corrections added to a map since it last started anew.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Past {
-    /// The beat each merged stretch starts on, and the most a beat in it is out of place, in
-    /// seconds. Sorted by beat.
-    merged: Vec<(Beat, f64)>,
+    /// The beat of each, sorted, with the most a beat in the stretch it starts is out of place,
+    /// in seconds: zero until it is merged.
+    added: Vec<(Beat, f64)>,
 }
 
 impl Past {
-    /// Forgets the merged stretches, as a map without a past has none.
+    /// Forgets the points, as a map that starts anew has none of them.
     pub(crate) fn clear(&mut self) {
-        self.merged.clear();
+        self.added.clear();
     }
 
     /// The map that is `played` before the beat `from` and `next` from there on. `None` if
@@ -63,54 +63,62 @@ impl Past {
                 });
             }
         }
-        while points.len() > POINTS && self.merge(played, &mut points) {}
+        // Those from `from` on go, and those of a map that was refused are not in this one.
+        self.added.retain(|(beat, _)| {
+            beat.get() < from.get() - SAME && index_of(&points, *beat).is_some()
+        });
+        while self.added.len() >= POINTS && self.merge(played, &mut points) {}
         if points.is_empty() {
             return Some(next.clone());
         }
+        self.added.push((from, 0.0));
         points.extend(rest(next, from));
         TempoMap::new(points).ok()
     }
 
-    /// Merges the two neighbouring stretches, older than the latest [`EXACT`], that moves the
-    /// beats in them least, and says whether it did.
+    /// Merges the two neighbouring stretches of corrections, older than the latest [`EXACT`],
+    /// that moves the beats in them least, and says whether it did.
     fn merge(&mut self, played: &TempoMap, points: &mut Vec<TempoPoint>) -> bool {
         let seconds = |beat: Beat| played.seconds_at(beat).get();
-        let bound = |beat: Beat| {
-            self.merged
-                .binary_search_by(|(at, _)| at.get().total_cmp(&beat.get()))
-                .map_or(0.0, |index| self.merged[index].1)
-        };
         let middle = |a: Beat, b: Beat| a + BeatDuration::new((b - a).get() * 0.5);
-        let best = (1..points.len().saturating_sub(EXACT))
-            .map(|index| {
-                let [left, here, right] = [
-                    points[index - 1].beat,
-                    points[index].beat,
-                    points[index + 1].beat,
-                ];
+        let older = self.added.len().saturating_sub(EXACT);
+        let best = (1..older)
+            .filter_map(|place| {
+                let [(left, first), (here, second)] = [self.added[place - 1], self.added[place]];
+                let index = index_of(points, here)?;
+                // Both stretches are corrections': no point of the app's map lies between.
+                if index == 0 || points[index - 1].beat != left {
+                    return None;
+                }
+                let right = points.get(index + 1)?.beat;
                 let (start, end) = (seconds(left), seconds(right));
                 let rate = (end - start) / (right - left).get();
                 let off = |beat: Beat| (seconds(beat) - start - (beat - left).get() * rate).abs();
                 let moved = [middle(left, here), here, middle(here, right)]
                     .into_iter()
                     .fold(0.0, |most, beat| off(beat).max(most));
-                (index, moved + bound(left).max(bound(here)), 60.0 / rate)
+                Some((place, index, moved + first.max(second), 60.0 / rate))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((index, moved, tempo)) = best else {
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((place, index, moved, tempo)) = best else {
             return false;
         };
         let Some(tempo) = Bpm::new(tempo) else {
             return false;
         };
-        let left = points[index - 1].beat;
-        let gone = points.remove(index).beat;
-        points[index - 1] = TempoPoint::step(left, tempo);
-        self.merged.retain(|(at, _)| *at != left && *at != gone);
-        let place = self.merged.partition_point(|(at, _)| *at < left);
-        self.merged.insert(place, (left, moved));
+        points.remove(index);
+        points[index - 1] = TempoPoint::step(points[index - 1].beat, tempo);
+        self.added.remove(place);
+        self.added[place - 1].1 = moved;
         true
     }
+}
+
+/// Where the point on `beat` is in `points`, which are sorted by beat.
+fn index_of(points: &[TempoPoint], beat: Beat) -> Option<usize> {
+    points
+        .binary_search_by(|point| point.beat.get().total_cmp(&beat.get()))
+        .ok()
 }
 
 /// The points of `map` from the beat `from` on, the first of them on `from`.
@@ -234,5 +242,43 @@ mod tests {
         assert!(points > POINTS / 2 && points <= POINTS + 1, "{points}");
         assert!(recent < 1e-6, "{recent}");
         assert!(all < 1e-3, "{all}");
+    }
+
+    /// An app map of `count` points, a beat apart.
+    fn dense(count: u32) -> TempoMap {
+        TempoMap::new((0..count).map(|n| {
+            let tempo = Bpm::new(100.0 + f64::from(n % 40)).unwrap();
+            TempoPoint::step(Beat::new(f64::from(n)), tempo)
+        }))
+        .unwrap()
+    }
+
+    /// The first correction over a large map of the app's leaves all its points: none of them
+    /// is a correction's, so there is nothing to merge.
+    #[test]
+    fn the_points_of_the_apps_map_are_not_merged() {
+        let app = dense(6_000);
+        let next = TempoMap::constant(Bpm::new(90.0).unwrap());
+        let mut past = Past::default();
+        let map = past.join(&app, Beat::new(5_999.5), &next).unwrap();
+        assert_eq!(map.points()[..6_000], *app.points());
+        assert_eq!(map.points().len(), 6_001);
+    }
+
+    /// Corrections after a large map of the app's: the app's points stay, and only those of
+    /// corrections are bounded.
+    #[test]
+    fn corrections_are_bounded_beside_a_large_app_map() {
+        let app = dense(2_000);
+        let mut past = Past::default();
+        let mut map = app.clone();
+        for n in 0..1_200 {
+            let tempo = Bpm::new(90.0 + f64::from(n % 3)).unwrap();
+            let beat = Beat::new(1_999.5 + f64::from(n));
+            map = past.join(&map, beat, &TempoMap::constant(tempo)).unwrap();
+        }
+        assert_eq!(map.points()[..2_000], *app.points());
+        assert!(map.points().len() <= 2_000 + POINTS + 1);
+        assert!(past.added.len() <= POINTS);
     }
 }
