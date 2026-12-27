@@ -297,6 +297,8 @@ pub struct MtcReader {
     cued: Option<TimeCode>,
     /// Cycles in a row with no advance.
     unmoved: u8,
+    /// Whether the source rolls and its start has not come out yet, as its place is not known.
+    must_start: bool,
     window: Window,
     heard: Option<Heard>,
     /// The speed last read while rolling.
@@ -324,6 +326,7 @@ impl MtcReader {
             jump: None,
             cued: None,
             unmoved: 0,
+            must_start: false,
             window: Window::default(),
             heard: None,
             speed: 1.0,
@@ -561,6 +564,11 @@ impl MtcReader {
         self.reversed
     }
 
+    /// Whether the source rolls, and was not lost since.
+    pub(crate) fn plays(&self) -> bool {
+        self.mode == Mode::Rolling
+    }
+
     /// Returns what has been counted.
     #[must_use]
     pub fn counts(&self) -> MtcCounts {
@@ -581,6 +589,7 @@ impl MtcReader {
         self.cued = None;
         self.unmoved = 0;
         self.window = Window::default();
+        self.must_start = false;
     }
 
     fn turn(&mut self, at: Instant, events: &mut MtcEvents) {
@@ -655,11 +664,10 @@ impl MtcReader {
             self.discarded_cycles = self.discarded_cycles.saturating_add(1);
             self.pieces.have = 0;
         }
-        let mut started = false;
         if self.pieces.have == PIECES {
             self.pieces.have = 0;
             match TimeCode::from_cycle(self.pieces.cycle) {
-                Some(time) => started = self.cycle(time, at, events),
+                Some(time) => self.must_start |= self.cycle(time, at, events),
                 None => self.discarded_cycles = self.discarded_cycles.saturating_add(1),
             }
         }
@@ -682,7 +690,7 @@ impl MtcReader {
         self.heard = Some(Heard { frames, rate, at });
         let nominal = frame_seconds(rate) / 4.0;
         self.speed = nominal / period.get() * (1.0 + slope);
-        if started {
+        if core::mem::take(&mut self.must_start) {
             let position = self.position(frames, rate);
             events.push(SourceEvent::Start { at, position });
         }
@@ -747,6 +755,7 @@ impl MtcReader {
                 };
                 if self.unmoved >= STANDING {
                     self.mode = Mode::Standing;
+                    self.must_start = false;
                     let frames = frames(time) as f64;
                     self.heard = Some(Heard {
                         frames,

@@ -258,6 +258,11 @@ impl ClockReader {
         self.ticks.deadline().filter(|_| self.playing)
     }
 
+    /// Whether the source is known to play: it started, and was not lost since.
+    pub(crate) fn plays(&self) -> bool {
+        self.playing && !self.lost
+    }
+
     /// Returns what has been counted.
     #[must_use]
     pub fn counts(&self) -> ClockCounts {

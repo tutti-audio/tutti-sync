@@ -46,7 +46,8 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// Another group takes the place of the chosen one in two cases:
 ///
-/// - Its source starts while the chosen one stands. Many devices send clocks all the time, and one
+/// - Its source starts while the chosen one is not known to play: it stands, was lost, or played
+///   since before the port was opened. Many devices send clocks all the time, and one
 ///   that only does that does not keep out the one that is played.
 /// - It sends a Timing Clock or a Quarter Frame, and the chosen one has sent nothing the reader
 ///   uses for 2 s.
@@ -86,8 +87,6 @@ pub struct PacketReader {
     group: Option<Group>,
     /// When the chosen group last sent something the reader uses.
     spoke: Instant,
-    /// Whether the source of each group plays: it has started, and not stopped since.
-    playing: [bool; GROUPS],
     /// Whether the chosen group took over while it played, and its start has not come out yet.
     must_start: bool,
 }
@@ -161,7 +160,6 @@ impl PacketReader {
             assembler: assembler(),
             group: None,
             spoke: Instant::from_micros(0),
-            playing: [false; GROUPS],
             must_start: false,
         }
     }
@@ -171,8 +169,8 @@ impl PacketReader {
     ///
     /// A packet of a group whose events [do not come out](Self#one-group), or one that the source
     /// does not send, says nothing. A silence of the chosen group that had lasted too long by
-    /// `at` comes before the other events of the packet, as [`on_timeout`](Self::on_timeout)
-    /// gives it.
+    /// `at` comes before the events of a packet that has some, as
+    /// [`on_timeout`](Self::on_timeout) gives it.
     ///
     /// See [`PacketReader`] for an example.
     pub fn read(&mut self, packet: Ump, at: Instant) -> PacketEvents {
@@ -184,9 +182,9 @@ impl PacketReader {
             return events;
         };
         let index = usize::from(group.get());
-        if self.group != Some(group) && self.time_out(group, at).is_some() {
-            // It may have stopped in a silence that nobody was told of.
-            self.start_anew(group);
+        if self.group != Some(group) {
+            // It may have stopped in a silence, which nobody is told of.
+            self.time_out(group, at);
         }
         // Every group's reader takes its own, chosen or not.
         let read: PacketEvents = match (&mut self.sources, used) {
@@ -209,29 +207,20 @@ impl PacketReader {
             // `used` gives each reader only its own.
             _ => PacketEvents::new(),
         };
-        let mut starts = false;
-        for event in &read {
-            match event {
-                SourceEvent::Start { .. } => (starts, self.playing[index]) = (true, true),
-                SourceEvent::Stop { .. } => self.playing[index] = false,
-                _ => {}
-            }
-        }
         match self.group {
             Some(chosen) if chosen == group => {}
             Some(chosen) => {
-                let chosen_plays = self.playing[usize::from(chosen.get())];
+                let starts = read
+                    .iter()
+                    .any(|event| matches!(event, SourceEvent::Start { .. }));
                 let silence = at.as_micros().saturating_sub(self.spoke.as_micros());
                 let is_silent = used.chooses_group() && silence >= micros(SILENT);
-                if !is_silent && (chosen_plays || !starts) {
+                if !is_silent && (self.plays(chosen, at) || !starts) {
                     return events;
                 }
                 events.extend(self.on_timeout(at));
-                if chosen_plays {
-                    self.start_anew(chosen);
-                }
                 self.group = Some(group);
-                self.must_start = self.playing[index] && !starts;
+                self.must_start = self.plays(group, at) && !starts;
             }
             None if used.chooses_group() => self.group = Some(group),
             None => {}
@@ -244,14 +233,16 @@ impl PacketReader {
         events
     }
 
-    /// Forgets all that was read of `group`.
-    fn start_anew(&mut self, group: Group) {
+    /// Whether the source of `group` is known to play at `now`.
+    fn plays(&self, group: Group, now: Instant) -> bool {
         let index = usize::from(group.get());
-        self.playing[index] = false;
-        match &mut self.sources {
-            SourceReaders::Clock(readers) => readers[index] = ClockReader::new(),
-            SourceReaders::TimeCode { start, readers } => readers[index] = MtcReader::new(*start),
-        }
+        let (plays, deadline) = match &self.sources {
+            SourceReaders::Clock(readers) => (readers[index].plays(), readers[index].deadline()),
+            SourceReaders::TimeCode { readers, .. } => {
+                (readers[index].plays(), readers[index].deadline())
+            }
+        };
+        plays && deadline.is_none_or(|deadline| now <= deadline)
     }
 
     /// Returns the start of a source that took over, if `event` shows that it was playing by
@@ -361,7 +352,6 @@ impl PacketReader {
         // The rest of a message that was cut off will not come.
         self.assembler = assembler();
         self.group = None;
-        self.playing = [false; GROUPS];
         self.must_start = false;
         lost
     }

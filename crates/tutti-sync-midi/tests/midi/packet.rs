@@ -304,14 +304,16 @@ fn a_silent_device_is_lost_before_another_takes_over() {
     for asked in [false, true] {
         let mut reader = playing();
         let deadline = reader.deadline().unwrap();
-        if asked {
-            let after = Instant::from_micros(deadline.as_micros() + 1);
-            assert!(reader.on_timeout(after).is_some());
-        }
+        let mut told = false;
         // The other has been playing all along, unheard.
         reader.read(start(group(1)), at(20));
         for tick in 0..147 {
-            assert!(reader.read(clock(group(1)), at(25 + tick * 20)).is_empty());
+            let now = at(25 + tick * 20);
+            if asked && !told && now > deadline {
+                told = reader.on_timeout(now).is_some();
+                assert!(told);
+            }
+            assert!(reader.read(clock(group(1)), now).is_empty());
         }
         let events = reader.read(clock(group(1)), at(2_965));
         assert_eq!(reader.group(), Some(group(1)), "{events:?}");
@@ -368,10 +370,11 @@ fn running_time_code_that_takes_over_starts_where_it_is() {
         )
     };
     // Four pieces to a frame of 40 ms.
+    let mut starts = Vec::new();
     for n in 0..80 {
         reader.read(piece(group(0), n), at(n * 10));
+        assert!(reader.read(piece(group(1), n), at(n * 10)).is_empty());
     }
-    let mut starts = Vec::new();
     for n in 80..400 {
         let events = reader.read(piece(group(1), n), at(n * 10));
         starts.extend(events.into_iter().filter_map(|event| match event {
@@ -440,4 +443,54 @@ fn a_device_that_plays_on_does_not_take_over_when_the_chosen_one_stops() {
         );
     }
     assert_eq!(reader.group(), Some(group(0)));
+}
+
+/// The chosen device was unplugged while it played and comes back standing. It does not keep out
+/// the one that is played next.
+#[test]
+fn a_device_that_came_back_after_its_loss_keeps_none_out() {
+    let mut reader = playing();
+    let deadline = reader.deadline().unwrap();
+    let after = Instant::from_micros(deadline.as_micros() + 1);
+    assert!(matches!(
+        reader.on_timeout(after),
+        Some(SourceEvent::Lost { .. })
+    ));
+    clocks(&mut reader, group(0), 5_000);
+    reader.read(start(group(1)), at(8_000));
+    let events = reader.read(clock(group(1)), at(8_001));
+    assert_eq!(reader.group(), Some(group(1)));
+    assert_eq!(start_position(&events), beats(0.0), "{events:?}");
+}
+
+/// A device whose Stop was not heard goes on from its place, though another was followed.
+#[test]
+fn a_device_continues_from_its_place_when_it_takes_over() {
+    let mut reader = PacketReader::midi_clock();
+    for tick in 0..10 {
+        reader.read(clock(group(0)), at(tick * 20));
+    }
+    reader.read(start(group(1)), at(200));
+    reader.read(clock(group(1)), at(200));
+    reader.read(system(group(1), System::RealTime(RealTime::Stop)), at(210));
+    reader.read(start(group(0)), at(220));
+    reader.read(clock(group(0)), at(220));
+    assert_eq!(reader.group(), Some(group(0)));
+    // 48 clocks of a new start on group 1, unheard as group 0 plays, and then silence.
+    reader.read(start(group(1)), at(225));
+    for tick in 0..48 {
+        reader.read(clock(group(0)), at(240 + tick * 20));
+        reader.read(clock(group(1)), at(245 + tick * 20));
+    }
+    reader.read(
+        system(group(0), System::RealTime(RealTime::Stop)),
+        at(1_300),
+    );
+    reader.read(
+        system(group(1), System::RealTime(RealTime::Continue)),
+        at(5_000),
+    );
+    let events = reader.read(clock(group(1)), at(5_020));
+    assert_eq!(reader.group(), Some(group(1)));
+    assert_eq!(start_position(&events), beats(2.0), "{events:?}");
 }
