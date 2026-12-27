@@ -18,7 +18,7 @@ use crate::clock::ClockReader;
 use crate::mtc::MtcReader;
 
 /// The groups a connection has, each with a source of its own.
-const GROUPS: usize = 16;
+const GROUPS: usize = Group::MAX.get() as usize + 1;
 /// How long the chosen group sends nothing before another takes its place.
 const SILENT: Duration = Duration::from_secs(2);
 
@@ -133,8 +133,7 @@ impl Used {
 
 /// A reader of each group's Universal messages, for `device` or for any.
 fn messages(device: Option<DeviceId>) -> Box<[universal::Reader]> {
-    (0..=Group::MAX.get())
-        .filter_map(Group::new)
+    Group::all()
         .map(|group| match device {
             Some(device) => universal::Reader::new(group, device),
             None => universal::Reader::for_any_device(group),
@@ -148,7 +147,7 @@ impl PacketReader {
     /// See [`PacketReader`] for an example.
     #[must_use]
     pub fn midi_clock() -> Self {
-        let readers = (0..GROUPS).map(|_| ClockReader::new()).collect();
+        let readers = Group::all().map(|_| ClockReader::new()).collect();
         Self::with(SourceReaders::Clock(readers))
     }
 
@@ -190,7 +189,7 @@ impl PacketReader {
     }
 
     fn time_code_from(start: Labels, device: Option<DeviceId>) -> Self {
-        let readers = (0..GROUPS).map(|_| MtcReader::new(start)).collect();
+        let readers = Group::all().map(|_| MtcReader::new(start)).collect();
         Self::with(SourceReaders::TimeCode {
             start,
             readers,
@@ -225,7 +224,7 @@ impl PacketReader {
             return events;
         };
         let index = usize::from(group.get());
-        let silence = |spoke: Instant| at.as_micros().saturating_sub(spoke.as_micros());
+        let silence = |spoke: Instant| at.saturating_duration_since(spoke);
         // A silence of this group comes first, and only the chosen one's is told.
         let mut before = PacketEvents::new();
         before.extend(self.time_out(group, at));
@@ -233,7 +232,7 @@ impl PacketReader {
             SourceReaders::Clock(readers),
             Used::Clock(SystemMessage::RealTime(RealTime::TimingClock)),
         ) = (&mut self.sources, &used)
-            && silence(self.spoke[index]) >= micros(SILENT)
+            && silence(self.spoke[index]) >= SILENT
         {
             // A clock alone does not say whether the source still plays.
             before.extend(readers[index].take_as_stopped(at));
@@ -267,7 +266,7 @@ impl PacketReader {
                     .iter()
                     .any(|event| matches!(event, SourceEvent::Start { .. }));
                 let spoke = self.spoke[usize::from(chosen.get())];
-                let is_silent = used.chooses_group() && silence(spoke) >= micros(SILENT);
+                let is_silent = used.chooses_group() && silence(spoke) >= SILENT;
                 if !is_silent && (self.plays(chosen, at) || !starts) {
                     return events;
                 }
@@ -449,11 +448,6 @@ impl PacketReader {
             SourceReaders::TimeCode { readers, .. } => readers[index].deadline(),
         }
     }
-}
-
-/// The whole microseconds of `duration`.
-fn micros(duration: Duration) -> u64 {
-    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// Whether a [`ClockReader`] acts on `message`.
