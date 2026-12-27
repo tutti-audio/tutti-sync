@@ -1,15 +1,15 @@
+use tutti_machine_control::{Config, ControlledDevice, Motion, Output, RecordCommand};
 use tutti_sync::tutti_timeline::Transport;
-use tutti_sync::tutti_units::{Real, Seconds};
+use tutti_sync::tutti_ump::Instant;
+use tutti_sync::tutti_units::{Losses, Seconds};
 use tutti_sync::{Ask, Follower};
-use tutti_universal_sysex::machine_control::{
-    Command, CommandError, Commands, Group, Items, Locate, Position, Reassembler, Segment,
-    Sequence, Subframes, TimeLabel,
-};
-use tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
-use tutti_universal_sysex::universal::RealTime;
-use tutti_universal_sysex::{Addressed, DeviceId, Read, Recipient, Universal};
+use tutti_universal_sysex::DeviceId;
+use tutti_universal_sysex::Read;
+use tutti_universal_sysex::machine_control::{Command, Locate, Sequence, Speed};
+use tutti_universal_sysex::mtc::{Labels, Moment, Rate};
 
-use crate::origin;
+/// The reader keeps no time: the device is only given the one instant.
+const NOW: Instant = Instant::from_micros(0);
 
 /// What a controller asks of your program by MIDI Machine Control.
 ///
@@ -19,9 +19,11 @@ use crate::origin;
 pub enum MmcRequest {
     /// STOP.
     Stop,
-    /// PLAY or DEFERRED PLAY. A locate takes effect at once, so there is none to wait for.
+    /// PLAY or DEFERRED PLAY. A locate takes effect at once, so a DEFERRED PLAY behind one
+    /// follows it directly.
     Play,
-    /// PAUSE. Another one does not ask to play again.
+    /// PAUSE, which also follows a LOCATE with no DEFERRED PLAY behind it: a finished locate
+    /// enters PAUSE (RP-013 p.29 note 4). Another one does not ask to play again.
     Pause,
     /// LOCATE \[TARGET\]: go to this time from the start of the app's song.
     Locate(Seconds),
@@ -92,23 +94,13 @@ pub enum MmcRequest {
 /// *open loop*, RP-013's Guideline Minimum Set #1. A controller that expects an answer takes the
 /// loop for open after 2 s.
 ///
-/// A command string sent in pieces with COMMAND SEGMENT is put together first. A command that gives
-/// no request and is not one the reader keeps for itself (GROUP, COMMAND SEGMENT) is counted, as is
-/// one in error: [`ignored`](Self::ignored).
+/// The reader is a [`ControlledDevice`] whose transport locates at once. A command string sent in
+/// pieces with COMMAND SEGMENT is put together first. A command in error, or one the device does
+/// not support, is counted: [`losses`](Self::losses).
 #[derive(Debug)]
 pub struct MmcReader {
     origin: Labels,
-    device: Device,
-    segments: Reassembler<Command>,
-}
-
-/// Who this device answers to, and what it has passed over.
-#[derive(Clone, Copy, Debug)]
-struct Device {
-    id: DeviceId,
-    /// Bit `n`: it is in group `n`.
-    groups: u128,
-    ignored: u64,
+    device: ControlledDevice,
 }
 
 impl MmcReader {
@@ -123,12 +115,8 @@ impl MmcReader {
     pub fn new(id: DeviceId, origin: Labels) -> Self {
         Self {
             origin,
-            device: Device {
-                id,
-                groups: 0,
-                ignored: 0,
-            },
-            segments: Reassembler::new(),
+            // The record rules are the application's, so each record command is handed on.
+            device: ControlledDevice::new(Config::new(id).with_record_commands()),
         }
     }
 
@@ -154,7 +142,8 @@ impl MmcReader {
     /// // LOCATE [TARGET] 00:00:02:00; `0x20` marks 25 frames a second.
     /// let bytes = [0xF0, 0x7F, 0x01, 0x06, 0x44, 0x06, 0x01, 0x20, 0, 2, 0, 0, 0xF7];
     /// let message = read(sysex7::Message::try_from(&bytes[..]).unwrap());
-    /// let locate = |seconds| [MmcRequest::Locate(Seconds::new(seconds))];
+    /// // A finished locate enters PAUSE (RP-013 p.29 note 4).
+    /// let locate = |seconds| [MmcRequest::Locate(Seconds::new(seconds)), MmcRequest::Pause];
     /// assert!(reader.message(&message).eq(locate(2.0)));
     ///
     /// reader.set_origin(Labels { seconds: 1, ..midnight });
@@ -168,170 +157,71 @@ impl MmcReader {
     /// what it asks, in the order of its commands.
     ///
     /// A message that is not a Machine Control Command, or is for another device, asks nothing.
-    /// What the message does to the reader (groups, counts) is done by this call, whether or not
-    /// the requests are read.
+    /// Every command of the message is carried out, as its requests are read or else when the
+    /// iterator is dropped.
     ///
     /// See [`MmcReader`] for an example.
     pub fn message<'a>(&'a mut self, message: &'a Read) -> MmcRequests<'a> {
-        let origin = self.origin;
-        let commands = match message {
-            Read::Universal(Addressed {
-                device_id,
-                message: Universal::RealTime(RealTime::MachineControl(commands)),
-            }) if self.device.is(*device_id) => match commands.iter().next() {
-                Some(Command::CommandSegment(segment)) => self.segment(segment),
-                first => {
-                    self.normal(first);
-                    for command in commands.iter() {
-                        self.device.apply(Ok(command), self.origin);
-                    }
-                    Source::Whole(commands.iter())
-                }
-            },
-            Read::MachineControlErrors {
-                device_id,
-                commands,
-            } if self.device.is(*device_id) => {
-                match commands.iter().next() {
-                    Some(Ok(first)) => self.normal(Some(first)),
-                    _ => self.segments.cancel(),
-                }
-                for command in commands.iter() {
-                    self.device.apply(command, self.origin);
-                }
-                Source::Read(commands.iter())
-            }
-            _ => Source::None,
-        };
-        MmcRequests { commands, origin }
+        // A message refused for want of room is counted by the device.
+        let _ = self.device.receive(message, NOW);
+        MmcRequests { reader: self }
     }
 
-    /// Returns how many commands have been passed over: those that give no request and those
-    /// in error. It does not go down.
+    /// Returns the commands that were not carried out, as [`ControlledDevice::losses`] counts
+    /// them: those in error or not supported, and those there was no room for. It does not go
+    /// down.
     #[must_use]
-    pub fn ignored(&self) -> u64 {
-        self.device.ignored
+    pub fn losses(&self) -> Losses {
+        self.device.losses()
     }
 
-    /// A message that is no segment ends a segmented string, unless it is WAIT or RESUME
-    /// (RP-013, COMMAND SEGMENT).
-    fn normal(&mut self, first: Option<Command>) {
-        if !matches!(first, Some(Command::Wait | Command::Resume)) {
-            self.segments.cancel();
-        }
-    }
-
-    fn segment(&mut self, segment: Segment) -> Source<'_> {
-        match self.segments.push(segment) {
-            Ok(Some(commands)) => {
-                for command in commands.clone() {
-                    self.device.apply(command, self.origin);
+    /// Takes what the device asks until it is a request.
+    fn next_request(&mut self) -> Option<MmcRequest> {
+        while let Some(output) = self.device.poll() {
+            // The reader answers nothing, so what the device would send is dropped.
+            let request = match output {
+                Output::Move(Motion::Stop) => MmcRequest::Stop,
+                Output::Move(Motion::Play) => MmcRequest::Play,
+                Output::Move(Motion::Pause) => MmcRequest::Pause,
+                Output::Move(Motion::FastForward) => MmcRequest::FastForward,
+                Output::Move(Motion::Rewind) => MmcRequest::Rewind,
+                Output::Move(Motion::Locate(target)) => {
+                    self.device.set_position(target, Speed::STOPPED, NOW);
+                    MmcRequest::Locate(target.seconds_since(self.origin))
                 }
-                Source::Read(commands)
-            }
-            Ok(None) => Source::None,
-            Err(_) => {
-                self.device.pass_over();
-                Source::None
-            }
+                Output::RecordCommand(RecordCommand::Strobe) => MmcRequest::RecordStrobe,
+                Output::RecordCommand(RecordCommand::Exit) => MmcRequest::RecordExit,
+                Output::RecordCommand(RecordCommand::Pause) => MmcRequest::RecordPause,
+                Output::Reset => MmcRequest::Reset,
+                _ => continue,
+            };
+            return Some(request);
         }
+        None
     }
-}
-
-impl Device {
-    fn is(self, recipient: Recipient) -> bool {
-        match recipient {
-            Recipient::AllCall => true,
-            Recipient::Device(to) => to == self.id || self.groups & bit(to) != 0,
-        }
-    }
-
-    fn pass_over(&mut self) {
-        self.ignored = self.ignored.saturating_add(1);
-    }
-
-    /// What a command does to the reader itself.
-    fn apply(&mut self, command: Result<Command, CommandError>, origin: Labels) {
-        match command {
-            Ok(Command::Group(group)) => self.group(group),
-            Ok(Command::MmcReset) => self.groups = 0,
-            Ok(command) if request(command, origin).is_some() => {}
-            _ => self.pass_over(),
-        }
-    }
-
-    fn group(&mut self, group: Group) {
-        let me = |listed: &Sequence<Recipient>| {
-            listed
-                .iter()
-                .any(|to| to == Recipient::AllCall || to == Recipient::Device(self.id))
-        };
-        match group {
-            Group::Assign { group, devices } if me(&devices) => self.groups |= bit(group),
-            Group::DisAssign { group, devices } if me(&devices) => match group {
-                Recipient::AllCall => self.groups = 0,
-                Recipient::Device(group) => self.groups &= !bit(group),
-            },
-            _ => {}
-        }
-    }
-}
-
-/// A device ID is at most `7E`.
-fn bit(id: DeviceId) -> u128 {
-    1 << id.get()
-}
-
-fn request(command: Command, origin: Labels) -> Option<MmcRequest> {
-    Some(match command {
-        Command::Stop => MmcRequest::Stop,
-        Command::Play | Command::DeferredPlay => MmcRequest::Play,
-        Command::Pause => MmcRequest::Pause,
-        Command::FastForward => MmcRequest::FastForward,
-        Command::Rewind => MmcRequest::Rewind,
-        Command::RecordStrobe => MmcRequest::RecordStrobe,
-        Command::RecordExit => MmcRequest::RecordExit,
-        Command::RecordPause => MmcRequest::RecordPause,
-        Command::MmcReset => MmcRequest::Reset,
-        // A blank target was never given a time.
-        Command::Locate(Locate::Target(target)) if !target.label.is_blank() => {
-            let time = target.label.time_code();
-            let frames = origin::frames(time) as f64 + f64::from(target.subframes.get()) / 100.0;
-            MmcRequest::Locate(origin::time(origin, frames, time.rate()))
-        }
-        _ => return None,
-    })
-}
-
-/// The commands a message's requests are still to be read from.
-#[derive(Debug)]
-enum Source<'a> {
-    None,
-    /// A message's own, all of them sound.
-    Whole(Items<'a, Command>),
-    /// A string with errors, or one put together from segments.
-    Read(Commands<'a>),
 }
 
 /// The requests of one message, in order, from [`MmcReader::message`].
 ///
+/// Those not taken are still carried out by the reader's device when this is dropped.
+///
 /// See [`MmcReader`] for an example.
 #[derive(Debug)]
 pub struct MmcRequests<'a> {
-    commands: Source<'a>,
-    origin: Labels,
+    reader: &'a mut MmcReader,
 }
 
 impl Iterator for MmcRequests<'_> {
     type Item = MmcRequest;
 
     fn next(&mut self) -> Option<MmcRequest> {
-        let origin = self.origin;
-        match &mut self.commands {
-            Source::None => None,
-            Source::Whole(commands) => commands.find_map(|command| request(command, origin)),
-            Source::Read(commands) => commands.find_map(|command| request(command.ok()?, origin)),
-        }
+        self.reader.next_request()
+    }
+}
+
+impl Drop for MmcRequests<'_> {
+    fn drop(&mut self) {
+        while self.reader.next_request().is_some() {}
     }
 }
 
@@ -391,24 +281,13 @@ pub fn mmc_commands(
         Ask::Stop => Command::Stop,
         Ask::Locate(beat) => {
             let time = follower.app_tempo_map(transport).seconds_at(beat);
-            let frames = origin::origin_frames(origin, rate) as f64
-                + time.get() / origin::frame_seconds(rate);
-            Command::Locate(Locate::Target(position(frames, rate)))
+            Command::Locate(Locate::Target(
+                Moment::from_seconds(time, origin, rate).position(),
+            ))
         }
     };
     let mut commands = Sequence::new();
     // One command of at most eight bytes fits an empty list.
     let _ = commands.push(&command);
     commands
-}
-
-/// The time code `frames` from midnight, to the nearest subframe, within the day.
-fn position(frames: f64, rate: Rate) -> Position {
-    let subframes = (Real::round(frames * 100.0) as i64).rem_euclid(origin::day(rate) * 100);
-    let whole = (subframes / 100).unsigned_abs();
-    let part = (subframes % 100).unsigned_abs() as u8;
-    Position {
-        label: TimeLabel::new(TimeCode::from_frame_count(whole, rate)),
-        subframes: Subframes::new(part).unwrap_or(const { Subframes::new(0).unwrap() }),
-    }
 }

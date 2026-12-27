@@ -38,25 +38,27 @@ fn located(requests: &[MmcRequest]) -> f64 {
 /// Appendix A, example 1: a tape transport's session, with its Device ID of `01`.
 #[test]
 fn example_1() {
-    use MmcRequest::{FastForward, Locate, Play, RecordExit, RecordStrobe, Stop};
+    use MmcRequest::{FastForward, Locate, Pause, Play, RecordExit, RecordStrobe, Stop};
     let mut reader = reader(1, labels(0, 0, 0, 0));
-    let mut sent = |commands: &[u8]| (send(&mut reader, 1, commands), reader.ignored());
+    let mut sent = |commands: &[u8]| (send(&mut reader, 1, commands), reader.losses().refused);
 
     assert_eq!(sent(&[0x03]), (vec![Play], 0));
     assert_eq!(sent(&[0x01]), (vec![Stop], 0));
     // WRITE SELECTED TIME CODE, to reset the counter.
     let write = [0x40, 0x06, 0x01, 0x60, 0x00, 0x00, 0x20, 0x00];
-    assert_eq!(sent(&write), (vec![], 1));
-    assert_eq!(sent(&[0x04]), (vec![FastForward], 1));
-    assert_eq!(sent(&[0x06]), (vec![RecordStrobe], 1));
-    assert_eq!(sent(&[0x07]), (vec![RecordExit], 1));
+    assert_eq!(sent(&write), (vec![], 0));
+    assert_eq!(sent(&[0x04]), (vec![FastForward], 0));
+    assert_eq!(sent(&[0x06]), (vec![RecordStrobe], 0));
+    assert_eq!(sent(&[0x07]), (vec![RecordExit], 0));
     // "Return to locate point and play": LOCATE [I/F] from GP0, then DEFERRED PLAY.
-    assert_eq!(sent(&[0x44, 0x02, 0x00, 0x08, 0x03]), (vec![Play], 2));
+    // GP0 was never written, so the LOCATE is refused.
+    assert_eq!(sent(&[0x44, 0x02, 0x00, 0x08, 0x03]), (vec![Play], 1));
     // "Return to Zero".
     let zero = [0x44, 0x06, 0x01, 0x60, 0x00, 0x00, 0x00, 0x00];
-    let (requests, ignored) = sent(&zero);
-    assert_eq!(requests, [Locate(Seconds::new(0.0))]);
-    assert_eq!(ignored, 2);
+    let (requests, refused) = sent(&zero);
+    // A finished locate enters PAUSE (RP-013 p.29 note 4).
+    assert_eq!(requests, [Locate(Seconds::new(0.0)), Pause]);
+    assert_eq!(refused, 1);
 }
 
 /// Appendix A, example 2A: the review locates to 01:02:08:20 and plays.
@@ -120,10 +122,12 @@ fn one_message_may_ask_several_things() {
         send(&mut reader, 1, &commands),
         [Play, Pause, Rewind, RecordPause, RecordExit, Stop]
     );
-    assert_eq!(reader.ignored(), 0);
+    assert_eq!(reader.losses().refused, 0);
 }
 
-/// What the app cannot act on is counted, one count for all of it.
+/// A command that is not carried out because of an error is counted: here CHASE with no time
+/// code and a LOCATE to a blank one. EJECT, COMMAND ERROR RESET and SHUTTLE are carried out and
+/// ask the app nothing it is told of.
 #[test]
 fn other_commands_are_counted() {
     let mut reader = reader(1, labels(0, 0, 0, 0));
@@ -133,7 +137,7 @@ fn other_commands_are_counted() {
         0x00,
     ];
     assert_eq!(send(&mut reader, 1, &commands), []);
-    assert_eq!(reader.ignored(), 5);
+    assert_eq!(reader.losses().refused, 2);
 }
 
 /// A command in error is counted; those before it are given.
@@ -145,7 +149,7 @@ fn a_command_in_error_is_counted() {
         send(&mut reader, 1, &[0x02, 0x44, 0x06, 0x01]),
         [MmcRequest::Play]
     );
-    assert_eq!(reader.ignored(), 1);
+    assert_eq!(reader.losses().refused, 1);
 }
 
 /// A device answers to its own ID and the all-call, and passes over another's without
@@ -156,7 +160,7 @@ fn a_message_for_another_device_asks_nothing() {
     assert_eq!(send(&mut reader, 1, &[0x02]), [MmcRequest::Play]);
     assert_eq!(send(&mut reader, 0x7F, &[0x01]), [MmcRequest::Stop]);
     assert_eq!(send(&mut reader, 2, &[0x02, 0x0A]), []);
-    assert_eq!(reader.ignored(), 0);
+    assert_eq!(reader.losses().refused, 0);
 }
 
 /// Example 3 puts devices `01` and `02` in group `7C`; p. 39's note 4 takes all devices out of
@@ -175,7 +179,7 @@ fn a_device_answers_to_its_groups() {
     assert_eq!(send(&mut other, 0x7C, &[0x02]), []);
     assert_eq!(send(&mut member, 0x7F, &dis_assign), []);
     assert_eq!(send(&mut member, 0x7C, &[0x02]), []);
-    assert_eq!(member.ignored() + other.ignored(), 0);
+    assert_eq!(member.losses().refused + other.losses().refused, 0);
 }
 
 /// MMC RESET takes a device out of its groups, and leaving one group leaves the others.
@@ -212,8 +216,8 @@ fn a_segmented_string_is_acted_on_when_complete() {
     let requests = send(&mut reader, 1, &THIRD);
     assert!((located(&requests) - (128.0 + 20.0 / 30.0)).abs() < 1e-9);
     assert_eq!(requests[1..], [Play, Stop, Pause]);
-    // The WAIT is all there was to count.
-    assert_eq!(reader.ignored(), 1);
+    // A WAIT is no loss.
+    assert_eq!(reader.losses().refused, 0);
 }
 
 /// A segment with no first, and a normal message between two segments (p. 40).
@@ -221,11 +225,11 @@ fn a_segmented_string_is_acted_on_when_complete() {
 fn a_broken_segmented_string_is_counted() {
     let mut reader = reader(1, labels(0, 0, 0, 0));
     assert_eq!(send(&mut reader, 1, &THIRD), []);
-    assert_eq!(reader.ignored(), 1);
+    assert_eq!(reader.losses().refused, 1);
     send(&mut reader, 1, &FIRST);
     assert_eq!(send(&mut reader, 1, &[0x01]), [MmcRequest::Stop]);
     assert_eq!(send(&mut reader, 1, &SECOND), []);
-    assert_eq!(reader.ignored(), 2);
+    assert_eq!(reader.losses().refused, 2);
 }
 
 /// What a message does to the reader is done whether or not its requests are read.
@@ -234,7 +238,7 @@ fn an_unread_message_still_takes_effect() {
     let mut reader = reader(1, labels(0, 0, 0, 0));
     let assign = message(0x7F, &[0x52, 0x03, 0x00, 0x10, 0x01, 0x0A]);
     let _ = reader.message(&assign);
-    assert_eq!(reader.ignored(), 1);
+    assert_eq!(reader.losses().refused, 0);
     assert_eq!(send(&mut reader, 0x10, &[0x02]), [MmcRequest::Play]);
 }
 
@@ -246,5 +250,5 @@ fn other_messages_ask_nothing() {
     let bytes = [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x61, 0x02, 0x03, 0x04, 0xF7];
     let full = read(sysex7::Message::try_from(&bytes[..]).unwrap());
     assert_eq!(reader.message(&full).count(), 0);
-    assert_eq!(reader.ignored(), 0);
+    assert_eq!(reader.losses().refused, 0);
 }

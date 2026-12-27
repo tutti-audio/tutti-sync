@@ -98,11 +98,9 @@ fn a_locate_states_the_time_code_of_the_beat() {
     let mut reader = MmcReader::new(DeviceId::new(1).unwrap(), labels(1, 0, 0, 0));
     let bytes = locate(4.0, labels(1, 0, 0, 0), Rate::Fps24);
     let message = read(sysex7::Message::try_from(&bytes[..]).unwrap());
-    assert!(
-        reader
-            .message(&message)
-            .eq([MmcRequest::Locate(Seconds::new(2.0))])
-    );
+    // A finished locate enters PAUSE (RP-013 p.29 note 4).
+    let asked = [MmcRequest::Locate(Seconds::new(2.0)), MmcRequest::Pause];
+    assert!(reader.message(&message).eq(asked));
 }
 
 /// While following a source at one and a half times its speed the published map runs at it, and

@@ -105,7 +105,7 @@ fn reading_machine_control_does_not_allocate() {
         for message in &messages {
             requests += reader.message(message).count();
         }
-        core::hint::black_box(reader.ignored());
+        core::hint::black_box(reader.losses());
         requests
     });
     assert_eq!(requests, 7);

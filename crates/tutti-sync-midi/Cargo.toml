@@ -24,6 +24,8 @@ tutti-sync = { workspace = true }
 # The System messages it takes.
 tutti-midi1 = { workspace = true }
 tutti-universal-sysex = { workspace = true }
+# The device a controller's buttons are sent to.
+tutti-machine-control = { workspace = true }
 
 [dev-dependencies]
 assert_no_alloc = { version = "1.1.2", default-features = false }
