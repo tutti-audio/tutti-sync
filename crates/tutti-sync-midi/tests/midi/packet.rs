@@ -390,3 +390,54 @@ fn running_time_code_that_takes_over_starts_where_it_is() {
         "{time:?} at {seconds}"
     );
 }
+
+/// A device that stopped unheard, and then only sends clocks, does not play when it takes over.
+#[test]
+fn a_device_that_stopped_unheard_starts_nothing_when_it_takes_over() {
+    let mut reader = playing();
+    reader.read(start(group(1)), at(20));
+    clocks(&mut reader, group(1), 25);
+    // It was unplugged, and comes back standing.
+    let events = clocks(&mut reader, group(1), 9_000);
+    assert_eq!(reader.group(), Some(group(1)));
+    assert_eq!(start_position(&events), None, "{events:?}");
+    // Nor does the first one when it comes back in turn.
+    let events = clocks(&mut reader, group(0), 20_000);
+    assert_eq!(reader.group(), Some(group(0)));
+    assert_eq!(start_position(&events), None, "{events:?}");
+}
+
+/// A keyboard that sends clocks all the time does not keep out the drum machine that is played.
+#[test]
+fn a_device_that_starts_takes_over_from_one_that_stands() {
+    let mut reader = PacketReader::midi_clock();
+    for tick in 0..100 {
+        reader.read(clock(group(1)), at(tick * 20));
+    }
+    assert_eq!(reader.group(), Some(group(1)));
+    reader.read(start(group(0)), at(2_000));
+    let events = reader.read(clock(group(0)), at(2_001));
+    assert_eq!(reader.group(), Some(group(0)));
+    assert_eq!(start_position(&events), beats(0.0), "{events:?}");
+    // The keyboard keeps sending, and changes nothing.
+    assert!(reader.read(clock(group(1)), at(2_005)).is_empty());
+    assert_eq!(reader.group(), Some(group(0)));
+}
+
+/// When the chosen device stops, another that plays on does not make the song jump to it.
+#[test]
+fn a_device_that_plays_on_does_not_take_over_when_the_chosen_one_stops() {
+    let mut reader = playing();
+    reader.read(start(group(1)), at(20));
+    clocks(&mut reader, group(1), 25);
+    reader.read(system(group(0), System::RealTime(RealTime::Stop)), at(990));
+    for tick in 0..50 {
+        reader.read(clock(group(0)), at(1_000 + tick * 20));
+        assert!(
+            reader
+                .read(clock(group(1)), at(1_005 + tick * 20))
+                .is_empty()
+        );
+    }
+    assert_eq!(reader.group(), Some(group(0)));
+}
