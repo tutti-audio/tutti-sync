@@ -19,7 +19,7 @@
 //! steadily enough for its figures to be trusted.
 //!
 //! The crate reads no clock, starts no thread and opens no MIDI port. Every call takes the
-//! [`Instant`](tutti_sync::tutti_ump::Instant) a message arrived.
+//! [`Instant`](tutti_ump::Instant) a message arrived.
 //!
 //! # Examples
 //!
@@ -28,11 +28,12 @@
 //! ```
 //! use tutti_sync_midi::ClockReader;
 //! use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
-//! use tutti_sync_midi::tutti_sync::{FollowSettings, Follower};
-//! use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+//! use tutti_sync_midi::MIDI_CLOCK_FOLLOW;
+//! use tutti_sync_midi::tutti_sync::Follower;
+//! use tutti_sync_midi::tutti_ump::Instant;
 //!
 //! let mut reader = ClockReader::new();
-//! let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+//! let mut follower = Follower::new(MIDI_CLOCK_FOLLOW);
 //!
 //! // For each System message of the input, with the time it arrived.
 //! for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] {
@@ -50,12 +51,12 @@
 //! calls `block` before it renders each block of audio:
 //!
 //! ```
-//! use tutti_sync_midi::PacketReader;
+//! use tutti_sync_midi::{MIDI_CLOCK_FOLLOW, PacketReader};
 //! use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Playback, Transport};
-//! use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+//! use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
 //! use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
 //! use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard};
 //!
@@ -118,7 +119,7 @@
 //!     Samples::new(BLOCK as usize),
 //! );
 //! let reader = PacketReader::midi_clock();
-//! let mut following = Following::new(reader, FollowSettings::MIDI_CLOCK, transport);
+//! let mut following = Following::new(reader, MIDI_CLOCK_FOLLOW, transport);
 //!
 //! let packet = |message| Ump::from(Message::System(Group::MIN, System::RealTime(message)));
 //! following.input(packet(RealTime::Start), Instant::from_micros(0));
@@ -173,15 +174,18 @@ mod clock;
 mod mmc;
 mod mtc;
 mod packet;
+mod presets;
 
 pub use tutti_midi1;
 pub use tutti_sync;
+pub use tutti_ump;
 pub use tutti_universal_sysex;
 
 pub use clock::{ClockCounts, ClockEvents, ClockReader};
 pub use mmc::{MmcReader, MmcRequest, MmcRequests, mmc_commands};
 pub use mtc::{MtcEvents, MtcReader};
 pub use packet::{PacketEvents, PacketReader};
+pub use presets::{MIDI_CLOCK_FOLLOW, MIDI_CLOCK_TICKS, TIME_CODE_FOLLOW};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

@@ -51,7 +51,7 @@ fn assert_errors(errors: &[f64], expected: impl Fn(usize) -> f64) {
 
 /// A follower rolling with a 120 bpm source, its start's lateness long gone, about to correct.
 fn rolling() -> (Rig, Source, u64) {
-    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    let mut rig = Rig::new(FollowSettings::default());
     let mut source = Source::new(0.0, 120.0);
     let start = rig.now;
     rig.start(&mut source);
@@ -68,7 +68,7 @@ fn rolling() -> (Rig, Source, u64) {
 /// transport well past the source.
 #[test]
 fn a_starts_lateness_is_closed_without_winding_the_integral_up() {
-    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    let mut rig = Rig::new(FollowSettings::default());
     let mut source = Source::new(0.0, 120.0);
     rig.start(&mut source);
     rig.roll(&source, CORRECTION - 1);

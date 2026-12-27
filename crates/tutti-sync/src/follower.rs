@@ -3,9 +3,9 @@ use crate::history::{Past, is_near};
 use crate::trim::Trim;
 use arrayvec::ArrayVec;
 use core::time::Duration;
+use tutti_midi1::Instant;
 use tutti_timeline::tutti_tempo::TempoMap;
 use tutti_timeline::{At, Command, LoopRegion, Playback, StopMode, Transport};
-use tutti_ump::Instant;
 use tutti_units::{Beat, Bpm, Frame, PlaybackRate, Samples, Seconds};
 
 /// The time between two tempo corrections of a locked source, in seconds.
@@ -49,7 +49,7 @@ pub struct Heard {
 /// use tutti_sync::{FollowSettings, Freewheel};
 /// use tutti_sync::tutti_units::Seconds;
 ///
-/// let mut settings = FollowSettings::MIDI_CLOCK;
+/// let mut settings = FollowSettings::default();
 /// settings.freewheel = Freewheel::For(Seconds::new(0.5));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,8 +64,8 @@ pub enum Freewheel {
 
 /// How a [`Follower`] follows: the input's delay, and what it does when the source goes silent.
 ///
-/// Start from [`MIDI_CLOCK`](Self::MIDI_CLOCK) or [`TIME_CODE`](Self::TIME_CODE) and change the
-/// fields you need.
+/// Start from [`default`](Self::default) and change the fields you need. `tutti-sync-midi` has
+/// those of MIDI Clock and of time code.
 ///
 /// # Examples
 ///
@@ -75,7 +75,7 @@ pub enum Freewheel {
 /// use tutti_sync::FollowSettings;
 /// use tutti_sync::tutti_units::Seconds;
 ///
-/// let mut settings = FollowSettings::TIME_CODE;
+/// let mut settings = FollowSettings::default();
 /// settings.offset = Seconds::new(0.002);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,20 +87,14 @@ pub struct FollowSettings {
     pub freewheel: Freewheel,
 }
 
-impl FollowSettings {
-    /// For MIDI Clock: no offset, and a freewheel of one second, since its stop is a message
-    /// and silence is a fault.
-    pub const MIDI_CLOCK: Self = Self {
-        offset: Seconds::new(0.0),
-        freewheel: Freewheel::For(Seconds::new(1.0)),
-    };
-
-    /// For a time code: no offset, and a freewheel of a quarter second, since silence is how
-    /// a source that sends no stop says it stopped.
-    pub const TIME_CODE: Self = Self {
-        offset: Seconds::new(0.0),
-        freewheel: Freewheel::For(Seconds::new(0.25)),
-    };
+impl Default for FollowSettings {
+    /// No offset, and a freewheel of one second.
+    fn default() -> Self {
+        Self {
+            offset: Seconds::new(0.0),
+            freewheel: Freewheel::For(Seconds::new(1.0)),
+        }
+    }
 }
 
 /// What the user asks of an app that is following.
@@ -211,7 +205,7 @@ pub struct Status {
 ///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
 ///     loop_region: None,
 /// };
-/// let follower = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+/// let follower = Follower::new(FollowSettings::default()).with_app(app.clone());
 /// assert_eq!(follower.app(), Some(&app));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -271,14 +265,14 @@ struct Source {
 /// use tutti_sync::tutti_timeline::{Machine, PlayState, Transport};
 /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
 /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-/// use tutti_sync::tutti_ump::Instant;
+/// use tutti_sync::tutti_midi1::Instant;
 /// use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///
 /// let bpm = Bpm::new(100.0).unwrap();
 /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
 /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
 /// let mut machine = Machine::new(transport);
-/// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+/// let mut follower = Follower::new(FollowSettings::default());
 ///
 /// // The source's first tick after a Start, at the input's time 1 s.
 /// let at = Instant::from_micros(1_000_000);
@@ -586,13 +580,13 @@ impl Follower {
     /// use tutti_sync::tutti_timeline::{Machine, Transport};
     /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
     /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_midi1::Instant;
     /// use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
     ///
     /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
     /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
     /// let mut machine = Machine::new(transport);
-    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// let mut follower = Follower::new(FollowSettings::default());
     ///
     /// // Two bars of four beats in.
     /// follower.source(SourceEvent::Locate { position: Position::Song(Beat::new(8.0)) });
@@ -894,7 +888,7 @@ impl Follower {
     ///
     /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
     /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// let mut follower = Follower::new(FollowSettings::default());
     ///
     /// // Play: it is the source that has to start.
     /// let reply = follower.intent(Intent::Play, &transport, Frame::ZERO);
@@ -986,13 +980,13 @@ impl Follower {
     ///     tempo_map: TempoMap::constant(Bpm::new(100.0).unwrap()),
     ///     loop_region: None,
     /// };
-    /// let first = Follower::new(FollowSettings::MIDI_CLOCK).with_app(app.clone());
+    /// let first = Follower::new(FollowSettings::default()).with_app(app.clone());
     /// let kept = first.app().cloned().unwrap();
     /// let restore = first.unfollow();
     /// assert!(matches!(&restore[0], Command::Tempo { map, .. } if *map == app.tempo_map));
     ///
     /// // The transport has not taken `restore` yet, so say what it says.
-    /// let second = Follower::new(FollowSettings::MIDI_CLOCK).with_app(kept);
+    /// let second = Follower::new(FollowSettings::default()).with_app(kept);
     /// assert_eq!(second.app(), Some(&app));
     /// ```
     #[must_use]
@@ -1032,7 +1026,7 @@ impl Follower {
     /// let old = TempoMap::constant(Bpm::new(120.0).unwrap());
     /// let transport =
     ///     Transport::new(old, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// let mut follower = Follower::new(FollowSettings::default());
     ///
     /// let new = Bpm::new(90.0).unwrap();
     /// follower.intent(Intent::Tempo(TempoMap::constant(new)), &transport, Frame::ZERO);
@@ -1062,12 +1056,12 @@ impl Follower {
     /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
     /// use tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
     ///
-    /// assert!(Follower::new(FollowSettings::MIDI_CLOCK).unfollow().is_empty());
+    /// assert!(Follower::new(FollowSettings::default()).unfollow().is_empty());
     ///
     /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
     /// let transport =
     ///     Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// let mut follower = Follower::new(FollowSettings::default());
     /// follower.intent(Intent::Loop(None), &transport, Frame::ZERO);
     /// // The tempo map and the loop.
     /// assert_eq!(follower.unfollow().len(), 2);
@@ -1102,10 +1096,10 @@ impl Follower {
     ///
     /// ```
     /// use tutti_sync::{FollowSettings, Follower, Following, Position, SourceEvent};
-    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_midi1::Instant;
     /// use tutti_sync::tutti_units::Beat;
     ///
-    /// let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    /// let mut follower = Follower::new(FollowSettings::default());
     /// assert_eq!(follower.status().following, Following::Armed);
     ///
     /// let at = Instant::from_micros(0);

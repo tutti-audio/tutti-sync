@@ -5,8 +5,8 @@ use core::time::Duration;
 
 use tutti_midi1::system::{Common, Message as SystemMessage, QuarterFrame, RealTime};
 use tutti_sync::arrayvec::ArrayVec;
-use tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
 use tutti_sync::{Position, Reading, SourceEvent};
+use tutti_ump::{Group, Instant, Message, Ump};
 use tutti_universal_sysex::mtc::{self, Labels, TimeCode};
 use tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
 use tutti_universal_sysex::universal::{
@@ -76,7 +76,7 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// ```
 /// use tutti_sync_midi::PacketReader;
-/// use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+/// use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
 /// use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
 ///
 /// let mut reader = PacketReader::midi_clock();
@@ -369,7 +369,7 @@ impl PacketReader {
     /// ```
     /// use tutti_sync_midi::PacketReader;
     /// use tutti_sync_midi::tutti_sync::SourceEvent;
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
+    /// use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
     /// use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
     ///
     /// let mut reader = PacketReader::midi_clock();
@@ -419,7 +419,7 @@ impl PacketReader {
     ///
     /// ```
     /// use tutti_sync_midi::PacketReader;
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     ///
     /// let mut reader = PacketReader::midi_clock();
     /// assert_eq!(reader.on_timeout(Instant::from_micros(10_000_000)), None);

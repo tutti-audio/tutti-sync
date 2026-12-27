@@ -1,4 +1,4 @@
-use tutti_ump::Instant;
+use tutti_midi1::Instant;
 use tutti_units::{Beat, Bpm, PlaybackRate, Seconds};
 
 /// Where a source says it is: a beat of its song, or a time.
@@ -62,7 +62,7 @@ pub enum Reading {
 ///
 /// ```
 /// use tutti_sync::{Position, Reading, SourceEvent};
-/// use tutti_sync::tutti_ump::Instant;
+/// use tutti_sync::tutti_midi1::Instant;
 /// use tutti_sync::tutti_units::{Beat, Bpm};
 ///
 /// let at = Instant::from_micros(1_000_000);

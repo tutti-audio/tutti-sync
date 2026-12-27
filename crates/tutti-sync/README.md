@@ -23,12 +23,21 @@ MIDI Clock sends 24 ticks to a quarter note. This finds the tempo from their arr
 every other one is late:
 
 ```rust
+use core::num::NonZeroU32;
 use tutti_sync::{TickSettings, TickState, Ticks};
-use tutti_sync::tutti_ump::Instant;
+use tutti_sync::tutti_units::Seconds;
+use tutti_sync::tutti_midi1::Instant;
 
 fn main() {
     // 125 bpm is a tick every 20 ms. Here every other one is a millisecond late.
-    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    let settings = TickSettings::new(
+        NonZeroU32::new(24).unwrap(),
+        Seconds::new(0.002),
+        Seconds::new(0.2),
+        Seconds::new(0.1),
+    )
+    .unwrap();
+    let mut clock = Ticks::new(settings);
     for n in 0..96 {
         clock.tick(Instant::from_micros(n * 20_000 + 1_000 * (n % 2)));
     }

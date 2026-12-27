@@ -1,8 +1,8 @@
 //! The Machine Control reader. The bytes are RP-013's: the Appendix A examples, the group
 //! messages of p. 39 and of example 3, and the segment framing of pp. 5 and 6.
 
-use tutti_sync_midi::tutti_sync::tutti_ump::sysex7;
 use tutti_sync_midi::tutti_sync::tutti_units::Seconds;
+use tutti_sync_midi::tutti_ump::sysex7;
 use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
 use tutti_sync_midi::tutti_universal_sysex::{DeviceId, Read, read};
 use tutti_sync_midi::{MmcReader, MmcRequest};

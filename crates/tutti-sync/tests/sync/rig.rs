@@ -1,10 +1,10 @@
 //! A follower over a real `Machine`, and a source stated in closed form.
 
 use crate::common::at;
+use tutti_sync::tutti_midi1::Instant;
 use tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync::tutti_timeline::{Command, LoopRegion, Machine, PlayState, Transport};
-use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 use tutti_sync::{Commands, FollowSettings, Follower, Heard, Position, Reading, SourceEvent};
 

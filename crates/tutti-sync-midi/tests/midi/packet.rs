@@ -3,10 +3,10 @@
 use tutti_sync_midi::PacketReader;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message as System, RealTime};
 use tutti_sync_midi::tutti_midi1::{U7, U14};
-use tutti_sync_midi::tutti_sync::tutti_ump::sysex7::{Packets, Payload};
-use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
 use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Seconds};
 use tutti_sync_midi::tutti_sync::{Position, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::sysex7::{Packets, Payload};
+use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
 use tutti_sync_midi::tutti_universal_sysex::universal::{NonRealTime, RealTime as Universally};

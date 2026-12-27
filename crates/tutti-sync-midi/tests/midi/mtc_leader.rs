@@ -3,14 +3,13 @@
 
 use crate::random::Random;
 use tutti_sync_midi::MtcReader;
+use tutti_sync_midi::TIME_CODE_FOLLOW;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{Command, Machine, Playback, Transport};
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{
-    FollowSettings, Follower, Following, Heard, Reading, SourceEvent,
-};
+use tutti_sync_midi::tutti_sync::{Follower, Following, Heard, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::Instant;
 use tutti_sync_midi::tutti_universal_sysex::mtc::{Rate, TimeCode};
 
 const RATE: f64 = 48_000.0;
@@ -101,7 +100,7 @@ fn follow(leader: Leader) -> Measured {
     );
     let mut machine = Machine::new(transport);
     let mut reader = MtcReader::new(crate::mtc::labels(0, 0, 0, 0));
-    let mut follower = Follower::new(FollowSettings::TIME_CODE);
+    let mut follower = Follower::new(TIME_CODE_FOLLOW);
     let instant = |time: f64| Instant::from_micros((time * 1e6).round() as u64);
 
     let mut random = Random::new();

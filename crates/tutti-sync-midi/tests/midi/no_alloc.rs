@@ -1,8 +1,8 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
 use tutti_sync_midi::tutti_midi1::{U7, U14};
-use tutti_sync_midi::tutti_sync::tutti_ump::sysex7::{Packets, Payload};
-use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Ump};
+use tutti_sync_midi::tutti_ump::sysex7::{Packets, Payload};
+use tutti_sync_midi::tutti_ump::{Group, Instant, Ump};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
 use tutti_sync_midi::tutti_universal_sysex::universal::RealTime as UniversalRealTime;
@@ -144,9 +144,7 @@ fn reading_packets_does_not_allocate() {
             .frames()[0];
         for (group, micros) in [(Group::MIN, 2_000_000), (Group::MAX, 5_000_000)] {
             let message = Message::Common(Common::QuarterFrame(piece));
-            let packet = Ump::from(tutti_sync_midi::tutti_sync::tutti_ump::Message::System(
-                group, message,
-            ));
+            let packet = Ump::from(tutti_sync_midi::tutti_ump::Message::System(group, message));
             core::hint::black_box(reader.receive(packet, Instant::from_micros(micros)));
             assert_eq!(reader.group(), Some(group));
         }

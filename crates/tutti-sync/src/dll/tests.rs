@@ -1,6 +1,6 @@
 use super::DelayLockedLoop;
 use core::f64::consts::{PI, SQRT_2};
-use tutti_ump::Instant;
+use tutti_midi1::Instant;
 use tutti_units::{PositiveHz, Seconds};
 
 #[path = "../../tests/sync/random.rs"]

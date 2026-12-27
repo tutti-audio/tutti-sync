@@ -1,8 +1,8 @@
 use tutti_midi1::system::QuarterFrame;
 use tutti_sync::arrayvec::ArrayVec;
-use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::PlaybackRate;
 use tutti_sync::{Position, Reading, SourceEvent};
+use tutti_ump::Instant;
 use tutti_universal_sysex::mtc::{
     self, Direction, Event, FollowerCounts, Labels, Moment, TimeCode,
 };
@@ -32,7 +32,7 @@ type Read = ArrayVec<Event, 3>;
 /// ```
 /// use tutti_sync_midi::MtcReader;
 /// use tutti_sync_midi::tutti_sync::SourceEvent;
-/// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+/// use tutti_sync_midi::tutti_ump::Instant;
 /// use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
 ///
 /// let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
@@ -75,7 +75,7 @@ type Read = ArrayVec<Event, 3>;
 ///   agrees with it, the source has moved, and starts again there.
 /// - **Silence.** [`SourceEvent::Lost`] after four periods, or 50 ms if that is longer. A source
 ///   that says nothing when it stops is stopped by the follower's freewheel
-///   ([`FollowSettings::TIME_CODE`](tutti_sync::FollowSettings::TIME_CODE)).
+///   ([`TIME_CODE_FOLLOW`](crate::TIME_CODE_FOLLOW)).
 /// - **Return.** A source that returns where it would by then be, to two frames, goes on. One that
 ///   returns elsewhere starts again.
 ///
@@ -131,7 +131,7 @@ impl MtcReader {
     /// ```
     /// use tutti_sync_midi::MtcReader;
     /// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     /// use tutti_sync_midi::tutti_sync::tutti_units::Seconds;
     /// use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
     ///
@@ -167,7 +167,7 @@ impl MtcReader {
     /// ```
     /// use tutti_sync_midi::MtcReader;
     /// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     /// use tutti_sync_midi::tutti_sync::tutti_units::Seconds;
     /// use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
     ///
@@ -198,7 +198,7 @@ impl MtcReader {
     /// ```
     /// use tutti_sync_midi::MtcReader;
     /// use tutti_sync_midi::tutti_midi1::U7;
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     /// use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
     /// use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
     ///
@@ -221,7 +221,7 @@ impl MtcReader {
     /// ```
     /// use tutti_sync_midi::MtcReader;
     /// use tutti_sync_midi::tutti_sync::SourceEvent;
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     /// use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
     ///
     /// let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };

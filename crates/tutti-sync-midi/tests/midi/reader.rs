@@ -1,9 +1,9 @@
 use tutti_sync_midi::ClockReader;
 use tutti_sync_midi::tutti_midi1::U14;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::Beat;
 use tutti_sync_midi::tutti_sync::{Position, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::Instant;
 
 /// The period of a Timing Clock at 120 bpm: 1/48 s.
 const PERIOD: f64 = 1.0 / 48.0;

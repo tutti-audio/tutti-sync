@@ -1,5 +1,5 @@
 use core::f64::consts::{PI, SQRT_2};
-use tutti_ump::Instant;
+use tutti_midi1::Instant;
 use tutti_units::{PositiveHz, Seconds};
 
 /// The largest angular step per tick, `2πBT`, the coefficients are made from.

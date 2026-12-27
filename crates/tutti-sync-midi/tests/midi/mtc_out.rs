@@ -12,15 +12,16 @@ use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
 use tutti_nodes_midi::{MtcOut, TransportPublisher};
 use tutti_sync_midi::MtcReader;
+use tutti_sync_midi::TIME_CODE_FOLLOW;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message as System};
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{
     At, Command, Machine, Playback, StopMode, Transport,
 };
-use tutti_sync_midi::tutti_sync::tutti_ump::{Form, Instant, Message, Ump, sysex7};
 use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard, Reading, SourceEvent};
+use tutti_sync_midi::tutti_sync::{Follower, Heard, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::{Form, Instant, Message, Ump, sysex7};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Labels, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::universal::{NonRealTime, RealTime};
 use tutti_sync_midi::tutti_universal_sysex::{Read, Universal, read, sample_dump};
@@ -176,7 +177,7 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
     let [output] = rig.declaration().event_outputs().indices().unwrap();
 
     let mut follower_side = machine();
-    let mut follower = Follower::new(FollowSettings::TIME_CODE);
+    let mut follower = Follower::new(TIME_CODE_FOLLOW);
     let mut input = Input {
         reader: MtcReader::new(origin),
         sysex: Vec::new(),

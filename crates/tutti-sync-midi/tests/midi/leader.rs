@@ -7,14 +7,15 @@
 
 use crate::random::Random;
 use tutti_sync_midi::ClockReader;
+use tutti_sync_midi::MIDI_CLOCK_FOLLOW;
 use tutti_sync_midi::tutti_midi1::U14;
 use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Playback, Transport};
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Following, Heard};
+use tutti_sync_midi::tutti_sync::{Follower, Following, Heard};
+use tutti_sync_midi::tutti_ump::Instant;
 
 const RATE: f64 = 48_000.0;
 /// The block and the graph's latency: 10 ms.
@@ -144,7 +145,7 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
     );
     let mut machine = Machine::new(transport);
     let mut reader = ClockReader::new();
-    let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    let mut follower = Follower::new(MIDI_CLOCK_FOLLOW);
     let instant = |time: f64| Instant::from_micros((time * 1e6).round() as u64);
 
     let (messages, last) = messages();

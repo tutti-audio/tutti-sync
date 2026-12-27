@@ -5,9 +5,15 @@ use crate::rig::{BLOCK, CORRECTION, ORIGIN, OUTPUT, Rig, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::{TempoMap, TempoPoint};
 use tutti_sync::tutti_timeline::{Command, LoopRegion, Playback};
 use tutti_sync::tutti_units::{Beat, Frame, PlaybackRate, Seconds};
-use tutti_sync::{Commands, FollowSettings, Following, Intent, Position, Reading, SourceEvent};
+use tutti_sync::{
+    Commands, FollowSettings, Following, Freewheel, Intent, Position, Reading, SourceEvent,
+};
 
-const CODE: FollowSettings = FollowSettings::TIME_CODE;
+/// A freewheel of a quarter second: a time code's source sends no stop, only silence.
+const CODE: FollowSettings = FollowSettings {
+    offset: Seconds::new(0.0),
+    freewheel: Freewheel::For(Seconds::new(0.25)),
+};
 
 /// A source that states `from` seconds at the input's time `started` and moves at `speed`.
 #[derive(Clone, Copy)]

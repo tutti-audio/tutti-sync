@@ -1,8 +1,8 @@
 use tutti_machine_control::{Config, ControlledDevice, Motion, Output, RecordCommand};
 use tutti_sync::tutti_timeline::Transport;
-use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{Losses, Seconds};
 use tutti_sync::{Ask, Follower};
+use tutti_ump::Instant;
 use tutti_universal_sysex::DeviceId;
 use tutti_universal_sysex::Read;
 use tutti_universal_sysex::machine_control::{Command, Locate, Sequence, Speed};
@@ -56,7 +56,7 @@ pub enum MmcRequest {
 ///
 /// ```
 /// use tutti_sync_midi::{MmcReader, MmcRequest};
-/// use tutti_sync_midi::tutti_sync::tutti_ump::sysex7;
+/// use tutti_sync_midi::tutti_ump::sysex7;
 /// use tutti_sync_midi::tutti_universal_sysex::{DeviceId, read};
 /// use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
 ///
@@ -131,7 +131,7 @@ impl MmcReader {
     ///
     /// ```
     /// use tutti_sync_midi::{MmcReader, MmcRequest};
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::sysex7;
+    /// use tutti_sync_midi::tutti_ump::sysex7;
     /// use tutti_sync_midi::tutti_sync::tutti_units::Seconds;
     /// use tutti_sync_midi::tutti_universal_sysex::{DeviceId, read};
     /// use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
@@ -239,7 +239,8 @@ impl Drop for MmcRequests<'_> {
 ///
 /// ```
 /// use tutti_sync_midi::mmc_commands;
-/// use tutti_sync_midi::tutti_sync::{Ask, FollowSettings, Follower};
+/// use tutti_sync_midi::TIME_CODE_FOLLOW;
+/// use tutti_sync_midi::tutti_sync::{Ask, Follower};
 /// use tutti_sync_midi::tutti_sync::tutti_timeline::Transport;
 /// use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 /// use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
@@ -249,7 +250,7 @@ impl Drop for MmcRequests<'_> {
 ///
 /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
 /// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-/// let follower = Follower::new(FollowSettings::TIME_CODE);
+/// let follower = Follower::new(TIME_CODE_FOLLOW);
 /// let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
 ///
 /// let ask = Ask::Locate(Beat::new(4.0));

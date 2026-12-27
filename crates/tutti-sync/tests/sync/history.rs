@@ -6,7 +6,7 @@ use crate::rig::{BLOCK, Rig, Source, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::{TempoMap, TempoPoint};
 use tutti_sync::tutti_timeline::{LoopRegion, PlayState};
 use tutti_sync::tutti_units::{Beat, Frame, PlaybackRate, Seconds};
-use tutti_sync::{AppTransport, FollowSettings, Position, Reading, SourceEvent};
+use tutti_sync::{AppTransport, FollowSettings, Freewheel, Position, Reading, SourceEvent};
 
 /// The beats the transport has played, each with the seconds the map gave it then.
 struct Played {
@@ -89,7 +89,7 @@ impl Played {
 #[test]
 fn a_clock_moves_nothing_already_played() {
     let mut random = Random::new();
-    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    let mut rig = Rig::new(FollowSettings::default());
     let mut source = Source::new(0.0, 150.0);
     let mut played = Played::new(true);
     rig.start(&mut source);
@@ -157,7 +157,11 @@ fn a_time_code_moves_nothing_already_played() {
     )
     .unwrap();
     let mut random = Random::new();
-    let mut rig = Rig::of(FollowSettings::TIME_CODE, song.clone(), None);
+    let code = FollowSettings {
+        freewheel: Freewheel::For(Seconds::new(0.25)),
+        ..FollowSettings::default()
+    };
+    let mut rig = Rig::of(code, song.clone(), None);
     let mut played = Played::new(false);
     let (mut time, mut speed) = (0.0, 1.0);
     for block in 0..5_000_u64 {
@@ -192,7 +196,7 @@ fn the_app_is_what_the_follower_was_told() {
         tempo_map: TempoMap::constant(bpm(100.0)),
         loop_region: LoopRegion::new(Beat::ZERO, Beat::new(4.0)),
     };
-    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    let mut rig = Rig::new(FollowSettings::default());
     rig.follower = rig.follower.clone().with_app(app.clone());
     let mut source = Source::new(0.0, 90.0);
     rig.start(&mut source);
@@ -210,7 +214,7 @@ fn the_app_is_what_the_follower_was_told() {
 
 /// A follower rolling with a clock at 150 bpm for four seconds, with its beats noted.
 fn clock_rolling() -> (Rig, Source, Played) {
-    let mut rig = Rig::new(FollowSettings::MIDI_CLOCK);
+    let mut rig = Rig::new(FollowSettings::default());
     let mut source = Source::new(0.0, 150.0);
     let mut played = Played::new(true);
     rig.start(&mut source);

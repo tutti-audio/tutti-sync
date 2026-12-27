@@ -1,7 +1,8 @@
-use crate::common::{PERIOD, at, clock_period, feed, locked};
+use crate::common::{PERIOD, TICKS, at, clock_period, feed, locked};
 use crate::random::Random;
 use core::time::Duration;
-use tutti_sync::tutti_ump::Instant;
+use tutti_sync::tutti_midi1::Instant;
+use tutti_sync::tutti_units::Seconds;
 use tutti_sync::{TickCounts, TickSettings, TickState, Ticks};
 
 /// The period in seconds.
@@ -19,7 +20,7 @@ fn assert_on(clock: &Ticks, n: u32) {
 /// periods after the first.
 #[test]
 fn a_clean_train_locks_after_a_quarter_note_of_clocks() {
-    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    let mut clock = Ticks::new(TICKS);
     assert_eq!(clock.tick(at(0.0)), TickState::Seeding);
     assert_eq!(clock.position(at(0.0)), None);
     assert_eq!(clock.deadline(), None);
@@ -195,7 +196,7 @@ fn a_gentle_ramp_stays_narrow_and_a_steep_one_widens() {
 #[test]
 fn a_steep_ramp_widens_the_loop_under_jitter_too() {
     for seed_clocks in [100, 1_000, 10_000] {
-        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut clock = Ticks::new(TICKS);
         let mut random = Random::new();
         let mut time = 1.0;
         for _ in 0..seed_clocks {
@@ -217,7 +218,7 @@ fn a_steep_ramp_widens_the_loop_under_jitter_too() {
 /// is taken for missed or stray.
 #[test]
 fn jitter_alone_hardly_ever_widens_the_loop() {
-    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    let mut clock = Ticks::new(TICKS);
     let mut random = Random::new();
     let mut widened = 0;
     let mut wide_for = 0;
@@ -242,7 +243,7 @@ fn jitter_alone_hardly_ever_widens_the_loop() {
 #[test]
 fn silence_loses_the_source_on_the_deadline() {
     for (bpm, silence) in [(120.0, 100_000), (30.0, 333_333)] {
-        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut clock = Ticks::new(TICKS);
         let tick = clock_period(bpm);
         for n in 0..48 {
             clock.tick(at(f64::from(n) * tick));
@@ -333,7 +334,7 @@ fn an_anchored_tick_after_a_silence_has_the_old_period_at_once() {
 
 #[test]
 fn an_anchored_tick_without_a_period_is_a_tick() {
-    let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    let mut clock = Ticks::new(TICKS);
     assert_eq!(clock.anchor(at(1.0)), TickState::Seeding);
     assert_eq!(clock.anchor(at(1.0 + PERIOD)), TickState::Acquiring);
     assert_eq!(clock.index(), Some(1));
@@ -343,7 +344,7 @@ fn an_anchored_tick_without_a_period_is_a_tick() {
 #[test]
 fn only_a_possible_period_seeds_the_loop() {
     for apart in [0.0, 0.001, 0.21, 600.0] {
-        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut clock = Ticks::new(TICKS);
         clock.tick(at(1.0));
         assert_eq!(clock.tick(at(1.0 + apart)), TickState::Seeding, "{apart}");
         // The later of the two is the first of the next pair.
@@ -351,8 +352,33 @@ fn only_a_possible_period_seeds_the_loop() {
         assert!((period(&clock) - PERIOD).abs() < 1e-6, "{apart}");
     }
     for apart in [0.002, 0.2] {
-        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut clock = Ticks::new(TICKS);
         clock.tick(at(1.0));
         assert_eq!(clock.tick(at(1.0 + apart)), TickState::Acquiring, "{apart}");
+    }
+}
+
+/// Settings no train of ticks could meet are not made.
+#[test]
+fn settings_out_of_order_or_range_are_refused() {
+    let quarter = core::num::NonZeroU32::new(24).unwrap();
+    let new = |min, max, silence| {
+        TickSettings::new(
+            quarter,
+            Seconds::new(min),
+            Seconds::new(max),
+            Seconds::new(silence),
+        )
+    };
+    assert!(new(0.002, 0.002, 0.0).is_some());
+    for (min, max, silence) in [
+        (0.0, 0.2, 0.1),
+        (0.2, 0.002, 0.1),
+        (0.002, f64::INFINITY, 0.1),
+        (f64::NAN, 0.2, 0.1),
+        (0.002, 0.2, -0.1),
+        (0.002, 0.2, f64::NAN),
+    ] {
+        assert_eq!(new(min, max, silence), None, "{min} {max} {silence}");
     }
 }

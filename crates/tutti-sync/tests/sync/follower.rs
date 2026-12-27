@@ -8,7 +8,10 @@ use tutti_sync::{
     SourceEvent,
 };
 
-const CLOCK: FollowSettings = FollowSettings::MIDI_CLOCK;
+const CLOCK: FollowSettings = FollowSettings {
+    offset: Seconds::new(0.0),
+    freewheel: Freewheel::For(Seconds::new(1.0)),
+};
 
 /// A follower rolling with a source at `tempo` bpm for two seconds, long enough to be within
 /// reach of it.

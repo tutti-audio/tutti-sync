@@ -1,6 +1,7 @@
 use crate::dll::DelayLockedLoop;
+use core::num::NonZeroU32;
 use core::time::Duration;
-use tutti_ump::Instant;
+use tutti_midi1::Instant;
 use tutti_units::{PositiveHz, Seconds};
 
 /// The bandwidth while finding the period and the phase.
@@ -29,7 +30,7 @@ const fn bandwidth(hz: f64) -> PositiveHz {
 
 /// What [`Ticks`] follows: which spacings of ticks to accept, when to lock and when to give up.
 ///
-/// Use [`MIDI_CLOCK`](Self::MIDI_CLOCK).
+/// Make them with [`new`](Self::new). `tutti-sync-midi` has those of MIDI Clock.
 ///
 /// See [`Ticks`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,15 +45,45 @@ pub struct TickSettings {
 }
 
 impl TickSettings {
-    /// MIDI Timing Clock, 24 to a quarter note: it locks after a quarter note and is lost after
-    /// four periods of silence, or 100 ms if that is longer. A period is from 2 ms to 200 ms,
-    /// 12.5 to 1250 bpm.
-    pub const MIDI_CLOCK: Self = Self {
-        lock_after: 24,
-        min_period: 0.002,
-        max_period: 0.2,
-        min_silence: 0.1,
-    };
+    /// Returns settings that lock after `lock_after` ticks in a row, each within a quarter period
+    /// of its prediction, take a period from `min_period` to `max_period`, and lose the source
+    /// after four periods of silence, or `min_silence` if that is longer.
+    ///
+    /// Returns `None` unless the periods are longer than zero, in order and finite, and
+    /// `min_silence` is finite and not below zero.
+    ///
+    /// ```
+    /// use core::num::NonZeroU32;
+    /// use tutti_sync::TickSettings;
+    /// use tutti_sync::tutti_units::Seconds;
+    ///
+    /// let quarter = NonZeroU32::new(24).unwrap();
+    /// let (short, long, silence) = (Seconds::new(0.002), Seconds::new(0.2), Seconds::new(0.1));
+    /// assert!(TickSettings::new(quarter, short, long, silence).is_some());
+    /// // The longest period is shorter than the shortest.
+    /// assert!(TickSettings::new(quarter, long, short, silence).is_none());
+    /// ```
+    #[must_use]
+    pub const fn new(
+        lock_after: NonZeroU32,
+        min_period: Seconds,
+        max_period: Seconds,
+        min_silence: Seconds,
+    ) -> Option<Self> {
+        let (min_period, max_period) = (min_period.get(), max_period.get());
+        let min_silence = min_silence.get();
+        // A NaN fails every comparison.
+        let periods = min_period > 0.0 && min_period <= max_period && max_period < f64::INFINITY;
+        if !(periods && min_silence >= 0.0 && min_silence < f64::INFINITY) {
+            return None;
+        }
+        Some(Self {
+            lock_after: lock_after.get(),
+            min_period,
+            max_period,
+            min_silence,
+        })
+    }
 
     fn is_period(&self, seconds: f64) -> bool {
         (self.min_period..=self.max_period).contains(&seconds)
@@ -246,10 +277,19 @@ enum Seen {
 /// A MIDI Clock at 125 bpm, a tick every 20 ms, which then stops:
 ///
 /// ```
+/// # use core::num::NonZeroU32;
+/// # use tutti_sync::tutti_units::Seconds;
 /// use tutti_sync::{TickSettings, TickState, Ticks};
-/// use tutti_sync::tutti_ump::Instant;
+/// use tutti_sync::tutti_midi1::Instant;
 ///
-/// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+/// # let settings = TickSettings::new(
+/// #     NonZeroU32::new(24).unwrap(),
+/// #     Seconds::new(0.002),
+/// #     Seconds::new(0.2),
+/// #     Seconds::new(0.1),
+/// # )
+/// # .unwrap();
+/// let mut clock = Ticks::new(settings);
 /// for n in 0..48 {
 ///     clock.tick(Instant::from_micros(n * 20_000));
 /// }
@@ -328,11 +368,20 @@ impl Ticks {
     /// # Examples
     ///
     /// ```
+    /// # use core::num::NonZeroU32;
+    /// # use tutti_sync::tutti_units::Seconds;
     /// use tutti_sync::{TickSettings, TickState, Ticks};
-    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_midi1::Instant;
     ///
     /// let tick = |n: u64| Instant::from_micros(n * 20_000);
-    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// # let settings = TickSettings::new(
+    /// #     NonZeroU32::new(24).unwrap(),
+    /// #     Seconds::new(0.002),
+    /// #     Seconds::new(0.2),
+    /// #     Seconds::new(0.1),
+    /// # )
+    /// # .unwrap();
+    /// let mut clock = Ticks::new(settings);
     /// // One tick says nothing about the pace.
     /// assert_eq!(clock.tick(tick(0)), TickState::Seeding);
     /// assert_eq!(clock.tick(tick(1)), TickState::Acquiring);
@@ -448,11 +497,20 @@ impl Ticks {
     /// Two ticks are lost on the way:
     ///
     /// ```
+    /// # use core::num::NonZeroU32;
+    /// # use tutti_sync::tutti_units::Seconds;
     /// use tutti_sync::{TickSettings, Ticks};
-    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_midi1::Instant;
     ///
     /// let tick = |n: u64| Instant::from_micros(n * 20_000);
-    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// # let settings = TickSettings::new(
+    /// #     NonZeroU32::new(24).unwrap(),
+    /// #     Seconds::new(0.002),
+    /// #     Seconds::new(0.2),
+    /// #     Seconds::new(0.1),
+    /// # )
+    /// # .unwrap();
+    /// let mut clock = Ticks::new(settings);
     /// for n in 0..48 {
     ///     clock.tick(tick(n));
     /// }
@@ -483,10 +541,19 @@ impl Ticks {
     /// The source restarts 7 ms off its old pace:
     ///
     /// ```
+    /// # use core::num::NonZeroU32;
+    /// # use tutti_sync::tutti_units::Seconds;
     /// use tutti_sync::{TickSettings, TickState, Ticks};
-    /// use tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync::tutti_midi1::Instant;
     ///
-    /// let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+    /// # let settings = TickSettings::new(
+    /// #     NonZeroU32::new(24).unwrap(),
+    /// #     Seconds::new(0.002),
+    /// #     Seconds::new(0.2),
+    /// #     Seconds::new(0.1),
+    /// # )
+    /// # .unwrap();
+    /// let mut clock = Ticks::new(settings);
     /// for n in 0..48 {
     ///     clock.tick(Instant::from_micros(n * 20_000));
     /// }

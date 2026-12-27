@@ -1,9 +1,10 @@
+use crate::MIDI_CLOCK_TICKS;
 use tutti_midi1::system::{Message, RealTime};
 use tutti_midi1::transport::{Event, Follower};
 use tutti_sync::arrayvec::ArrayVec;
-use tutti_sync::tutti_ump::Instant;
 use tutti_sync::tutti_units::{Beat, Bpm};
-use tutti_sync::{Position, Reading, SourceEvent, TickCounts, TickSettings, TickState, Ticks};
+use tutti_sync::{Position, Reading, SourceEvent, TickCounts, TickState, Ticks};
+use tutti_ump::Instant;
 
 /// Timing Clocks to a quarter note.
 const CLOCKS: f64 = Message::TIMING_CLOCKS_PER_QUARTER_NOTE as f64;
@@ -37,7 +38,7 @@ pub struct ClockCounts {
 /// use tutti_sync_midi::ClockReader;
 /// use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
 /// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
-/// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+/// use tutti_sync_midi::tutti_ump::Instant;
 /// use tutti_sync_midi::tutti_sync::tutti_units::Beat;
 ///
 /// let mut reader = ClockReader::new();
@@ -98,7 +99,7 @@ impl ClockReader {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            ticks: Ticks::new(TickSettings::MIDI_CLOCK),
+            ticks: Ticks::new(MIDI_CLOCK_TICKS),
             transport: Follower::new(),
             index: 0,
         }
@@ -117,7 +118,7 @@ impl ClockReader {
     /// use tutti_sync_midi::tutti_midi1::U14;
     /// use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
     /// use tutti_sync_midi::tutti_sync::{Position, SourceEvent};
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     /// use tutti_sync_midi::tutti_sync::tutti_units::Beat;
     ///
     /// let mut reader = ClockReader::new();
@@ -160,7 +161,7 @@ impl ClockReader {
     /// use tutti_sync_midi::ClockReader;
     /// use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
     /// use tutti_sync_midi::tutti_sync::SourceEvent;
-    /// use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+    /// use tutti_sync_midi::tutti_ump::Instant;
     ///
     /// let mut reader = ClockReader::new();
     /// reader.receive(Message::RealTime(RealTime::Start), Instant::from_micros(0));

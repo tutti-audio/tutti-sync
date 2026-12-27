@@ -21,6 +21,8 @@ serde = ["tutti-sync/serde", "tutti-universal-sysex/serde"]
 [dependencies]
 # The events the reader gives and the tick follower it reads clocks with.
 tutti-sync = { workspace = true }
+# The packets it takes.
+tutti-ump = { workspace = true }
 # The System messages it takes.
 tutti-midi1 = { workspace = true }
 tutti-universal-sysex = { workspace = true }

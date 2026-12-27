@@ -1,16 +1,15 @@
 //! What a follower asks of its source, as Machine Control. The bytes are RP-013's: the command
 //! codes of its examples, and the Standard Time Code of p. 7.
 
+use tutti_sync_midi::TIME_CODE_FOLLOW;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Transport};
-use tutti_sync_midi::tutti_sync::tutti_ump::{Instant, sysex7};
 use tutti_sync_midi::tutti_sync::tutti_units::{
     Beat, Bpm, Frame, PlaybackRate, SampleRate, Samples, Seconds,
 };
-use tutti_sync_midi::tutti_sync::{
-    Ask, FollowSettings, Follower, Heard, Intent, Position, Reading, SourceEvent,
-};
+use tutti_sync_midi::tutti_sync::{Ask, Follower, Heard, Intent, Position, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::{Instant, sysex7};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate};
 use tutti_sync_midi::tutti_universal_sysex::{DeviceId, read};
 use tutti_sync_midi::{MmcReader, MmcRequest, mmc_commands};
@@ -31,7 +30,7 @@ fn app() -> Transport {
 
 /// What a device `01` reads from what `ask` is sent as, at the origin it was sent from.
 fn sent(ask: Ask, transport: &Transport, origin: Labels, rate: Rate) -> Vec<u8> {
-    let follower = Follower::new(FollowSettings::TIME_CODE);
+    let follower = Follower::new(TIME_CODE_FOLLOW);
     let commands = mmc_commands(ask, &follower, transport, origin, rate);
     framed(
         commands
@@ -108,7 +107,7 @@ fn a_locate_states_the_time_code_of_the_beat() {
 #[test]
 fn a_locate_is_from_the_app_s_map_not_the_published_one() {
     let mut machine = Machine::new(app());
-    let mut follower = Follower::new(FollowSettings::TIME_CODE);
+    let mut follower = Follower::new(TIME_CODE_FOLLOW);
     for block in 0..100u64 {
         let now = Frame::new(block * BLOCK as u64);
         let seconds = block as f64 * 0.01;

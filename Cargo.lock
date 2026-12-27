@@ -754,8 +754,8 @@ dependencies = [
  "assert_no_alloc",
  "serde",
  "serde_json",
+ "tutti-midi1",
  "tutti-timeline",
- "tutti-ump",
  "tutti-units",
 ]
 
@@ -769,6 +769,7 @@ dependencies = [
  "tutti-midi1",
  "tutti-nodes-midi",
  "tutti-sync",
+ "tutti-ump",
  "tutti-universal-sysex",
 ]
 

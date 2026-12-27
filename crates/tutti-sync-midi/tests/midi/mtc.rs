@@ -5,8 +5,8 @@
 use tutti_sync_midi::MtcReader;
 use tutti_sync_midi::tutti_midi1::U7;
 use tutti_sync_midi::tutti_midi1::system::QuarterFrame;
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::{Position, Reading, SourceEvent};
+use tutti_sync_midi::tutti_ump::Instant;
 use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
 

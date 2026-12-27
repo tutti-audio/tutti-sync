@@ -1,7 +1,7 @@
-use crate::common::{at, clock_period};
+use crate::common::{TICKS, at, clock_period};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use tutti_sync::tutti_units::{Beat, Bpm, PlaybackRate, Seconds};
-use tutti_sync::{FollowSettings, Follower, Position, Reading, SourceEvent, TickSettings, Ticks};
+use tutti_sync::{FollowSettings, Follower, Position, Reading, SourceEvent, Ticks};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -12,7 +12,7 @@ static ALLOCATOR: AllocDisabler = AllocDisabler;
 fn following_ticks_does_not_allocate() {
     let period = clock_period(120.0);
     assert_no_alloc(|| {
-        let mut clock = Ticks::new(TickSettings::MIDI_CLOCK);
+        let mut clock = Ticks::new(TICKS);
         let mut give = |periods: f64| {
             let time = at(periods * period);
             clock.tick(time);
@@ -39,7 +39,7 @@ fn taking_events_does_not_allocate() {
     let at = at(1.0);
     let beat = Beat::new(2.0);
     assert_no_alloc(|| {
-        let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+        let mut follower = Follower::new(FollowSettings::default());
         for event in [
             SourceEvent::Start {
                 at,

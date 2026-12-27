@@ -30,9 +30,10 @@ use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Transport};
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+use tutti_sync_midi::tutti_ump::Instant;
 use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Following, Heard};
+use tutti_sync_midi::MIDI_CLOCK_FOLLOW;
+use tutti_sync_midi::tutti_sync::{Follower, Following, Heard};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The program's transport: 90 bpm, 48 kHz, in blocks of 480 frames (10 ms).
@@ -42,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut machine = Machine::new(transport);
 
     let mut reader = ClockReader::new();
-    let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    let mut follower = Follower::new(MIDI_CLOCK_FOLLOW);
 
     // The drum machine says Start, then sends 24 clocks a quarter note: one each 20 833 µs.
     let start = Message::RealTime(RealTime::Start);

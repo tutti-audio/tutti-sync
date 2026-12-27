@@ -22,12 +22,13 @@ A drum machine starts, and the follower hears of it:
 ```rust
 use tutti_sync_midi::ClockReader;
 use tutti_sync_midi::tutti_midi1::system::{Message, RealTime};
-use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Following};
-use tutti_sync_midi::tutti_sync::tutti_ump::Instant;
+use tutti_sync_midi::MIDI_CLOCK_FOLLOW;
+use tutti_sync_midi::tutti_sync::{Follower, Following};
+use tutti_sync_midi::tutti_ump::Instant;
 
 fn main() {
     let mut reader = ClockReader::new();
-    let mut follower = Follower::new(FollowSettings::MIDI_CLOCK);
+    let mut follower = Follower::new(MIDI_CLOCK_FOLLOW);
 
     // For each System message of the input, with the time it arrived.
     for (micros, message) in [(0, RealTime::Start), (1_000, RealTime::TimingClock)] {

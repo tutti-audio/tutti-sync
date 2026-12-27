@@ -24,7 +24,7 @@ tutti-units = { workspace = true }
 tutti-timeline = { workspace = true }
 arrayvec = { workspace = true }
 # `Instant`, the time of an input's arrival.
-tutti-ump = { workspace = true }
+tutti-midi1 = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
