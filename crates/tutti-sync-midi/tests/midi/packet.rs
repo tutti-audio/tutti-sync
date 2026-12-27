@@ -10,7 +10,7 @@ use tutti_sync_midi::tutti_sync::{Position, Reading, SourceEvent};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
 use tutti_sync_midi::tutti_universal_sysex::universal::{NonRealTime, RealTime as Universally};
-use tutti_sync_midi::tutti_universal_sysex::{Addressed, Recipient, Universal};
+use tutti_sync_midi::tutti_universal_sysex::{Addressed, DeviceId, Recipient, Universal};
 
 use crate::mtc::labels;
 
@@ -34,12 +34,13 @@ fn start(on: Group) -> Ump {
     system(on, System::RealTime(RealTime::Start))
 }
 
-/// The packets that send `message` on `on`.
+/// The packets that send `message` on `on`, to all devices.
 fn sysex(on: Group, message: Universal) -> Vec<Ump> {
-    let addressed = Addressed {
-        device_id: Recipient::AllCall,
-        message,
-    };
+    sysex_to(Recipient::AllCall, on, message)
+}
+
+fn sysex_to(device_id: Recipient, on: Group, message: Universal) -> Vec<Ump> {
+    let addressed = Addressed { device_id, message };
     let written = addressed.payload();
     let payload: Vec<u8> = written.as_slice().iter().map(|byte| byte.get()).collect();
     let payload = Payload::try_from(payload.as_slice()).unwrap();
@@ -567,4 +568,64 @@ fn a_start_after_a_loss_waits_out_a_silence() {
     };
     assert_eq!(events.first(), Some(&stop), "{events:?}");
     assert_eq!(start_position(&events), beats(0.0), "{events:?}");
+}
+
+/// What a reader makes of a Full Message of five seconds and then a NAK to `device`, the NAK
+/// after time code that runs.
+fn taken_from(mut reader: PacketReader, device: Recipient) -> (bool, bool) {
+    let time = TimeCode::new(Rate::Fps25, labels(0, 0, 5, 0)).unwrap();
+    let message = Universal::RealTime(Universally::MidiTimeCode(mtc::Message::FullMessage(time)));
+    let mut located = Vec::new();
+    for packet in sysex_to(device, group(0), message) {
+        located.extend(reader.read(packet, at(0)));
+    }
+    // Two cycles of Quarter Frames start it.
+    for piece in 0..16 {
+        let cycle = TimeCode::from_frame_count(125 + 2 * (piece / 8), Rate::Fps25);
+        let frame = cycle.quarter_frames().frames()[(piece % 8) as usize];
+        let message = System::Common(Common::QuarterFrame(frame));
+        reader.read(system(group(0), message), at(10 + piece * 10));
+    }
+    let nak = sample_dump::Message::Handshake(Handshake {
+        flag: HandshakeFlag::Nak,
+        packet: U7::new(0).unwrap(),
+    });
+    let mut stopped = Vec::new();
+    for packet in sysex_to(
+        device,
+        group(0),
+        Universal::NonRealTime(NonRealTime::SampleDump(nak)),
+    ) {
+        stopped.extend(reader.read(packet, at(170)));
+    }
+    (
+        matches!(located.as_slice(), [SourceEvent::Locate { .. }]),
+        matches!(stopped.as_slice(), [SourceEvent::Stop { .. }]),
+    )
+}
+
+fn to(device: u8) -> Recipient {
+    Recipient::Device(DeviceId::new(device).unwrap())
+}
+
+#[test]
+fn a_message_to_any_device_id_is_taken() {
+    for device in [Recipient::AllCall, to(0), to(5), to(0x7E)] {
+        let reader = PacketReader::time_code(labels(0, 0, 0, 0));
+        assert_eq!(taken_from(reader, device), (true, true), "{device:?}");
+    }
+}
+
+#[test]
+fn a_reader_for_a_device_takes_its_own_id_and_all() {
+    for (device, taken) in [
+        (to(5), true),
+        (Recipient::AllCall, true),
+        (to(6), false),
+        (to(0), false),
+    ] {
+        let start = labels(0, 0, 0, 0);
+        let reader = PacketReader::time_code_for_device(start, DeviceId::new(5).unwrap());
+        assert_eq!(taken_from(reader, device), (taken, taken), "{device:?}");
+    }
 }

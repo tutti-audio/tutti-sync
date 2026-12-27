@@ -3,9 +3,10 @@ use tutti_sync_midi::tutti_midi1::system::{Common, Message, RealTime};
 use tutti_sync_midi::tutti_midi1::{U7, U14};
 use tutti_sync_midi::tutti_sync::tutti_ump::sysex7::{Packets, Payload};
 use tutti_sync_midi::tutti_sync::tutti_ump::{Group, Instant, Ump};
-use tutti_sync_midi::tutti_universal_sysex::DeviceId;
-use tutti_sync_midi::tutti_universal_sysex::mtc::{Rate, TimeCode};
+use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
+use tutti_sync_midi::tutti_universal_sysex::universal::RealTime as UniversalRealTime;
+use tutti_sync_midi::tutti_universal_sysex::{Addressed, DeviceId, Recipient, Universal};
 use tutti_sync_midi::{ClockReader, MmcReader, MtcReader, PacketReader};
 
 #[global_allocator]
@@ -117,8 +118,13 @@ fn reading_packets_does_not_allocate() {
     let mut reader = PacketReader::time_code(crate::mtc::labels(0, 0, 0, 0));
     let time = TimeCode::new(Rate::Fps25, crate::mtc::labels(0, 0, 5, 0)).unwrap();
     // A Full Message of five seconds, in its two packets.
-    let [hr, mn, sc, fr] = [time.hours_byte().get(), 0, 5, 0];
-    let bytes = [0x7F, 0x7F, 1, 1, hr, mn, sc, fr];
+    let message = mtc::Message::FullMessage(time);
+    let addressed = Addressed {
+        device_id: Recipient::AllCall,
+        message: Universal::RealTime(UniversalRealTime::MidiTimeCode(message)),
+    };
+    let written = addressed.payload();
+    let bytes: Vec<u8> = written.as_slice().iter().map(|byte| byte.get()).collect();
     let payload = Payload::try_from(bytes.as_slice()).unwrap();
     let mut packets = [Ump::masked([0; 4]); 2];
     for (slot, packet) in packets

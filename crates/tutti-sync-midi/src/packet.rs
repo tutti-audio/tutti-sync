@@ -5,20 +5,18 @@ use core::time::Duration;
 
 use tutti_midi1::system::{Common, Message as SystemMessage, QuarterFrame, RealTime};
 use tutti_sync::arrayvec::ArrayVec;
-use tutti_sync::tutti_ump::assembler::Step;
-use tutti_sync::tutti_ump::sysex7::Assembler;
 use tutti_sync::tutti_ump::{Group, Instant, Message, Ump};
 use tutti_sync::{Position, Reading, SourceEvent};
 use tutti_universal_sysex::mtc::{self, Labels, TimeCode};
 use tutti_universal_sysex::sample_dump::{self, Handshake, HandshakeFlag};
-use tutti_universal_sysex::universal::{NonRealTime, RealTime as UniversalRealTime};
-use tutti_universal_sysex::{Read, Universal};
+use tutti_universal_sysex::universal::{
+    self, NonRealTime, RealTime as UniversalRealTime, Received,
+};
+use tutti_universal_sysex::{DeviceId, Universal};
 
 use crate::clock::ClockReader;
 use crate::mtc::MtcReader;
 
-/// The longest System Exclusive message time code is read from: a Full Message has 8 bytes.
-const LONGEST: usize = 16;
 /// The groups a connection has, each with a source of its own.
 const GROUPS: usize = 16;
 /// How long the chosen group sends nothing before another takes its place.
@@ -64,6 +62,14 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// [`on_close`](Self::on_close), which you call when the port closes, ends the choice at once.
 ///
+/// # Device IDs
+///
+/// A Full Message and a handshake carry a *Device ID*. The reader takes them whatever it says:
+/// RP-004 defines the Full Message with `7F`, for the whole system, only, so another ID is a
+/// sender's slip and not a message for somebody else, and a reader that follows a source is not a
+/// device that is asked to respond. To tell devices apart all the same, create the reader with
+/// [`time_code_for_device`](Self::time_code_for_device).
+///
 /// # Examples
 ///
 /// The clock of a drum machine on group 1, beside another on group 2:
@@ -86,8 +92,6 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 #[derive(Debug)]
 pub struct PacketReader {
     sources: SourceReaders,
-    /// Joins the packets of a Full Message or a NAK. Each group has room of its own.
-    assembler: Assembler<[u8; LONGEST * GROUPS]>,
     /// The chosen group.
     group: Option<Group>,
     /// When each group last sent something the reader uses.
@@ -103,6 +107,8 @@ enum SourceReaders {
     TimeCode {
         start: Labels,
         readers: Box<[MtcReader]>,
+        /// Joins the packets of each group's Full Messages and handshakes.
+        messages: Box<[universal::Reader]>,
     },
 }
 
@@ -125,10 +131,15 @@ impl Used {
     }
 }
 
-/// An assembler with nothing joined.
-fn assembler() -> Assembler<[u8; LONGEST * GROUPS]> {
-    Assembler::new([0; LONGEST * GROUPS], LONGEST, GROUPS)
-        .expect("sixteen messages of sixteen bytes fit in 256")
+/// A reader of each group's Universal messages, for `device` or for any.
+fn messages(device: Option<DeviceId>) -> Box<[universal::Reader]> {
+    (0..=Group::MAX.get())
+        .filter_map(Group::new)
+        .map(|group| match device {
+            Some(device) => universal::Reader::new(group, device),
+            None => universal::Reader::for_any_device(group),
+        })
+        .collect()
 }
 
 impl PacketReader {
@@ -155,14 +166,41 @@ impl PacketReader {
     /// ```
     #[must_use]
     pub fn time_code(start: Labels) -> Self {
+        Self::time_code_from(start, None)
+    }
+
+    /// Creates a reader of MIDI Time Code, as [`time_code`](Self::time_code) does, that takes a
+    /// Full Message or a handshake only if it names `device` or all devices (`7F`), in place of
+    /// [any Device ID](Self#device-ids).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_sync_midi::PacketReader;
+    /// use tutti_sync_midi::tutti_universal_sysex::DeviceId;
+    /// use tutti_sync_midi::tutti_universal_sysex::mtc::Labels;
+    ///
+    /// let start = Labels { hours: 1, minutes: 0, seconds: 0, frames: 0 };
+    /// let reader = PacketReader::time_code_for_device(start, DeviceId::new(5).unwrap());
+    /// assert_eq!(reader.group(), None);
+    /// ```
+    #[must_use]
+    pub fn time_code_for_device(start: Labels, device: DeviceId) -> Self {
+        Self::time_code_from(start, Some(device))
+    }
+
+    fn time_code_from(start: Labels, device: Option<DeviceId>) -> Self {
         let readers = (0..GROUPS).map(|_| MtcReader::new(start)).collect();
-        Self::with(SourceReaders::TimeCode { start, readers })
+        Self::with(SourceReaders::TimeCode {
+            start,
+            readers,
+            messages: messages(device),
+        })
     }
 
     fn with(sources: SourceReaders) -> Self {
         Self {
             sources,
-            assembler: assembler(),
             group: None,
             spoke: [Instant::from_micros(0); GROUPS],
             must_start: false,
@@ -282,24 +320,22 @@ impl PacketReader {
     /// code as it goes.
     fn used(&mut self, packet: Ump) -> Option<Used> {
         let message = packet.decode();
-        match self.sources {
+        match &mut self.sources {
             SourceReaders::Clock(_) => match message {
                 Ok(Message::System(_, message)) if is_clock_message(message) => {
                     Some(Used::Clock(message))
                 }
                 _ => None,
             },
-            SourceReaders::TimeCode { .. } => {
+            SourceReaders::TimeCode { messages, .. } => {
                 if let Ok(Message::System(_, message)) = message {
                     let SystemMessage::Common(Common::QuarterFrame(piece)) = message else {
                         return None;
                     };
                     return Some(Used::QuarterFrame(piece));
                 }
-                let Step::Complete(payload) = self.assembler.push(packet) else {
-                    return None;
-                };
-                let Read::Universal(addressed) = tutti_universal_sysex::read(payload) else {
+                let group = usize::from(packet.group()?.get());
+                let Received::Message(addressed) = messages[group].push(packet)? else {
                     return None;
                 };
                 match addressed.message {
@@ -359,12 +395,16 @@ impl PacketReader {
         });
         match &mut self.sources {
             SourceReaders::Clock(readers) => readers.fill_with(ClockReader::new),
-            SourceReaders::TimeCode { start, readers } => {
+            SourceReaders::TimeCode {
+                start,
+                readers,
+                messages,
+            } => {
                 readers.fill_with(|| MtcReader::new(*start));
+                // The rest of a message that was cut off will not come.
+                messages.iter_mut().for_each(universal::Reader::reset);
             }
         }
-        // The rest of a message that was cut off will not come.
-        self.assembler = assembler();
         self.group = None;
         self.must_start = false;
         lost
