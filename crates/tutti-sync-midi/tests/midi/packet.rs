@@ -171,7 +171,7 @@ fn a_nak_on_another_group_stops_nothing() {
 }
 
 #[test]
-fn a_silence_is_told_at_the_deadline() {
+fn a_silence_is_reported_at_the_deadline() {
     let mut reader = PacketReader::midi_clock();
     reader.receive(start(group(0)), at(0));
     for tick in 0..48 {
@@ -322,21 +322,21 @@ fn a_stopped_device_gives_way_after_two_seconds() {
     assert!(reader.receive(clock(group(0)), at(3_001)).is_empty());
 }
 
-/// A chosen device that falls silent is told lost before the one that takes over is read,
+/// A chosen device that falls silent is reported lost before the one that takes over is read,
 /// whether or not the caller had asked.
 #[test]
 fn a_silent_device_is_lost_before_another_takes_over() {
     for asked in [false, true] {
         let mut reader = playing();
         let deadline = reader.deadline().unwrap();
-        let mut told = false;
+        let mut is_reported = false;
         // The other has been playing all along, unheard.
         reader.receive(start(group(1)), at(20));
         for tick in 0..147 {
             let now = at(25 + tick * 20);
-            if asked && !told && now > deadline {
-                told = reader.on_timeout(now).is_some();
-                assert!(told);
+            if asked && !is_reported && now > deadline {
+                is_reported = reader.on_timeout(now).is_some();
+                assert!(is_reported);
             }
             assert!(reader.receive(clock(group(1)), now).is_empty());
         }
@@ -564,18 +564,22 @@ fn a_device_that_skipped_some_clocks_still_plays() {
     }
 }
 
-/// While the chosen device is lost another can start at once, whether or not the caller was told.
+/// While the chosen device is lost another can start at once, whether or not the caller asked.
 #[test]
 fn a_device_that_starts_does_not_wait_for_one_that_is_lost() {
-    for told in [false, true] {
+    for is_asked_lost in [false, true] {
         let mut reader = playing();
-        if told {
+        if is_asked_lost {
             assert!(reader.on_timeout(at(1_300)).is_some());
         }
         reader.receive(start(group(1)), at(1_400));
         let events = reader.receive(clock(group(1)), at(1_401));
-        assert_eq!(reader.group(), Some(group(1)), "{told}");
-        assert_eq!(start_position(&events), beats(0.0), "{told}: {events:?}");
+        assert_eq!(reader.group(), Some(group(1)), "{is_asked_lost}");
+        assert_eq!(
+            start_position(&events),
+            beats(0.0),
+            "{is_asked_lost}: {events:?}"
+        );
     }
 }
 

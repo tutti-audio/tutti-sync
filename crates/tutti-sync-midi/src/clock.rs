@@ -146,7 +146,7 @@ impl ClockReader {
             events.extend(
                 self.transport
                     .receive(message)
-                    .filter_map(|event| said(event, at)),
+                    .filter_map(|event| source_event(event, at)),
             );
         }
         events
@@ -210,7 +210,7 @@ impl ClockReader {
 
     /// Takes a source that was lost for one that stopped, and returns its stop.
     pub(crate) fn take_as_stopped(&mut self, at: Instant) -> Option<SourceEvent> {
-        said(self.transport.mark_stopped()?, at)
+        source_event(self.transport.mark_stopped()?, at)
     }
 
     /// Returns what has been counted.
@@ -272,7 +272,7 @@ impl ClockReader {
 }
 
 /// What the source's transport said, as a follower takes it.
-fn said(event: Event, at: Instant) -> Option<SourceEvent> {
+fn source_event(event: Event, at: Instant) -> Option<SourceEvent> {
     Some(match event {
         Event::Locate(beat) => SourceEvent::Locate {
             position: Position::Song(beat),

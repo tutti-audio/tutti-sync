@@ -191,7 +191,7 @@ fn a_time_code_moves_nothing_already_played() {
 /// A follower that was told the app's tempo and loop gives those back, not what the transport
 /// still had at its first look.
 #[test]
-fn the_app_is_what_the_follower_was_told() {
+fn the_app_is_what_the_follower_was_given() {
     let app = AppTransport {
         tempo_map: TempoMap::constant(bpm(100.0)),
         loop_region: LoopRegion::new(Beat::ZERO, Beat::new(4.0)),
