@@ -258,9 +258,9 @@ impl ClockReader {
         self.ticks.deadline().filter(|_| self.playing)
     }
 
-    /// Whether the source started, and was not heard to stop since.
+    /// Whether the source started, was not heard to stop since, and is not silent after a loss.
     pub(crate) fn plays(&self) -> bool {
-        self.playing
+        self.playing && !(self.lost && self.ticks.deadline().is_none())
     }
 
     /// Takes a source that was lost for one that stopped, and returns its stop.

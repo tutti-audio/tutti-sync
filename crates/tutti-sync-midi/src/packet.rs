@@ -46,7 +46,7 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// Another group takes the place of the chosen one in two cases:
 ///
-/// - Its source starts while the chosen one is not known to play: it stands, is silent, or has
+/// - Its source starts while the chosen one is not known to play: it stands, is lost, or has
 ///   played since before the port was opened. Many devices send clocks all the time, and one that
 ///   only does that does not keep out the one that is played.
 /// - It sends a Timing Clock or a Quarter Frame, and the chosen one has sent nothing the reader
@@ -59,7 +59,8 @@ pub type PacketEvents = ArrayVec<SourceEvent, 4>;
 ///
 /// A Timing Clock does not say whether the source plays or stands. A clock that comes back within
 /// those 2 s is taken to play on. After a longer silence the source counts as stopped until it
-/// sends Start or Continue, on every group. Time code says where it is, and goes on from there.
+/// sends Start or Continue, on every group. A follower that freewheels without a limit
+/// stops then too. Time code says where it is, and goes on from there.
 ///
 /// [`on_close`](Self::on_close), which you call when the port closes, ends the choice at once.
 ///

@@ -538,3 +538,18 @@ fn a_device_that_skipped_some_clocks_still_plays() {
         assert_eq!(reader.group(), Some(group(u8::from(!keeps))), "{gap}");
     }
 }
+
+/// While the chosen device is lost another can start at once, whether or not the caller was told.
+#[test]
+fn a_device_that_starts_does_not_wait_for_one_that_is_lost() {
+    for told in [false, true] {
+        let mut reader = playing();
+        if told {
+            assert!(reader.on_timeout(at(1_300)).is_some());
+        }
+        reader.read(start(group(1)), at(1_400));
+        let events = reader.read(clock(group(1)), at(1_401));
+        assert_eq!(reader.group(), Some(group(1)), "{told}");
+        assert_eq!(start_position(&events), beats(0.0), "{told}: {events:?}");
+    }
+}
