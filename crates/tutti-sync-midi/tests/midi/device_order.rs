@@ -2,13 +2,15 @@
 //!
 //! The device does what RP-013 says of STOP, DEFERRED PLAY and LOCATE, which leaves it paused,
 //! and what MIDI 1.0 says of a Song Position Pointer, which a device that plays ignores. It states
-//! what it does in MIDI Clock or time code. Its locate takes no time. After each ask the app sends
-//! nothing, one message, or all, and hears of the device or not. At the end it sends all.
+//! what it does in MIDI Clock or time code. Its locate takes no time. A clock device may say back
+//! the pointer it was sent, or not. After each ask the app sends nothing, one message, or all, and
+//! hears of the device or not. At the end it sends all, and the transport of a clock device must
+//! stand or play where the device does.
 
 use tutti_sync_midi::tutti_midi1::system::{Common, Message as System, RealTime};
-use tutti_sync_midi::tutti_sync::tutti_units::{Frame, Samples};
+use tutti_sync_midi::tutti_sync::tutti_timeline::PlayState;
 use tutti_sync_midi::tutti_ump::{Instant, Message, Ump};
-use tutti_sync_midi::{DeviceFollower, FollowConfig, RenderPosition};
+use tutti_sync_midi::{DeviceFollower, FollowConfig};
 
 use crate::device::{Rig, controlled, payload, play, quarter_frame, real_time, seek, stop};
 use crate::mtc::labels;
@@ -39,6 +41,9 @@ struct Device {
     beat: f64,
     /// What the app last heard it do.
     heard_to_play: bool,
+    /// Whether it says back a pointer it takes, and one it has yet to say.
+    echoes: bool,
+    echo: Option<Ump>,
     micros: u64,
     quarter_frames: u64,
 }
@@ -51,6 +56,7 @@ impl Device {
         {
             if !self.plays {
                 self.beat = f64::from(sixteenth.get()) / 4.0;
+                self.echo = self.echoes.then_some(*packet);
             }
             return;
         }
@@ -70,35 +76,48 @@ impl Device {
         }
     }
 
-    /// Tells the follower what the device does now, if that is new.
+    /// Tells the follower what the device says and does now, if that is new, and lets a block of
+    /// the app go by.
     fn say(&mut self, follower: &mut DeviceFollower, rig: &mut Rig) {
-        if self.plays == self.heard_to_play {
+        let echo = self.echo.take();
+        if echo.is_none() && self.plays == self.heard_to_play {
             return;
         }
-        self.heard_to_play = self.plays;
-        self.micros += 1_000_000;
         let at = |micros| Instant::from_micros(micros);
-        match (self.is_clock, self.plays) {
-            (true, true) => {
-                follower.receive(real_time(RealTime::Continue), at(self.micros));
-                follower.receive(real_time(RealTime::TimingClock), at(self.micros));
-            }
-            (true, false) => {
-                follower.receive(real_time(RealTime::Stop), at(self.micros));
-            }
-            (false, true) => {
-                for _ in 0..24 {
-                    self.micros += 10_000;
-                    follower.receive(quarter_frame(self.quarter_frames), at(self.micros));
-                    self.quarter_frames += 1;
+        self.micros += 1_000;
+        if let Some(pointer) = echo {
+            follower.receive(pointer, at(self.micros));
+        }
+        if self.plays != self.heard_to_play {
+            self.heard_to_play = self.plays;
+            match (self.is_clock, self.plays) {
+                (true, true) => {
+                    follower.receive(real_time(RealTime::Continue), at(self.micros));
+                    follower.receive(real_time(RealTime::TimingClock), at(self.micros));
                 }
-            }
-            // It falls silent.
-            (false, false) => {
-                let position = RenderPosition::new(Frame::ZERO, Samples::ZERO);
-                follower.poll(&mut rig.machine, &position, at(self.micros));
+                (true, false) => {
+                    follower.receive(real_time(RealTime::Stop), at(self.micros));
+                }
+                (false, true) => {
+                    for _ in 0..24 {
+                        self.micros += 10_000;
+                        follower.receive(quarter_frame(self.quarter_frames), at(self.micros));
+                        self.quarter_frames += 1;
+                    }
+                }
+                // It falls silent.
+                (false, false) => self.micros += 1_000_000,
             }
         }
+        self.pass(follower, rig);
+    }
+
+    /// Lets the app's time come up to the device's, and one block more.
+    fn pass(&mut self, follower: &mut DeviceFollower, rig: &mut Rig) {
+        rig.block = rig.block.max(self.micros / 10_000 + 1);
+        rig.poll(follower);
+        rig.render_block();
+        self.micros = rig.now().as_micros();
     }
 
     /// Sends the next message, if one can be.
@@ -106,13 +125,13 @@ impl Device {
         let Some(message) = follower.outgoing() else {
             return false;
         };
-        follower.mark_sent(&message);
+        follower.mark_sent(&message, Instant::from_micros(self.micros));
         self.obey(&message.packets);
         true
     }
 }
 
-fn check(is_clock: bool, plays: bool, steps: &[(Ask, Then)]) {
+fn check(is_clock: bool, echoes: bool, plays: bool, steps: &[(Ask, Then)]) {
     let mut rig = Rig::new(120.0);
     let config = if is_clock {
         FollowConfig::midi_clock()
@@ -125,6 +144,8 @@ fn check(is_clock: bool, plays: bool, steps: &[(Ask, Then)]) {
         plays,
         beat: 0.0,
         heard_to_play: false,
+        echoes,
+        echo: None,
         micros: 0,
         quarter_frames: 0,
     };
@@ -165,15 +186,54 @@ fn check(is_clock: bool, plays: bool, steps: &[(Ask, Then)]) {
         device.say(&mut follower, &mut rig);
         device.take(&mut follower);
     }
-    follower.clear_outgoing();
-    let left = follower.losses().messages.refused;
+    device.say(&mut follower, &mut rig);
+    let case = format_args!("clock {is_clock}, echoing {echoes}, playing {plays}, {steps:?}");
     assert!(
-        left == 0 && device.plays == wants_play && device.beat == beat,
-        "clock {is_clock}, playing {plays}, {steps:?}: {left} left, plays {} at beat {}, \
-         asked to play {wants_play} at beat {beat}",
+        !follower.has_outgoing() && device.plays == wants_play && device.beat == beat,
+        "{case}: due {}, plays {} at beat {}, asked to play {wants_play} at beat {beat}",
+        follower.has_outgoing(),
         device.plays,
         device.beat,
     );
+    if !is_clock {
+        return;
+    }
+    // Its clocks go on for a tenth of a second.
+    for block in 0..10 {
+        if device.plays && block % 2 == 0 {
+            follower.receive(real_time(RealTime::TimingClock), rig.now());
+        }
+        rig.poll(&mut follower);
+        rig.render_block();
+    }
+    let at = rig.state() == PlayState::Playing;
+    // A device that plays has gone on from there.
+    let ahead = rig.beat() - device.beat;
+    let allowed = if device.plays { 1.0 } else { 0.25 };
+    assert!(
+        at == device.plays && (-0.25..allowed).contains(&ahead),
+        "{case}: the transport plays {at} at beat {}, the device {} at beat {}",
+        rig.beat(),
+        device.plays,
+        device.beat,
+    );
+}
+
+fn check_all(is_clock: bool, echoes: bool, steps: &[(Ask, Then)]) {
+    for length in 1..=4u32 {
+        for number in 0..steps.len().pow(length) {
+            let sequence: Vec<_> = (0..length)
+                .map(|place| steps[number / steps.len().pow(place) % steps.len()])
+                .collect();
+            // The end sends all anyway.
+            if matches!(sequence.last(), Some((_, Then::SendOne | Then::SendAll))) {
+                continue;
+            }
+            for plays in [true, false] {
+                check(is_clock, echoes, plays, &sequence);
+            }
+        }
+    }
 }
 
 #[test]
@@ -184,20 +244,11 @@ fn a_device_that_obeys_ends_as_the_app_asked_last() {
             [Then::Wait, Then::SendOne, Then::SendAll, Then::SendUnheard].map(|then| (ask, then))
         })
         .collect();
-    for length in 1..=4u32 {
-        for number in 0..steps.len().pow(length) {
-            let sequence: Vec<_> = (0..length)
-                .map(|place| steps[number / steps.len().pow(place) % steps.len()])
-                .collect();
-            // The end sends all anyway.
-            if matches!(sequence.last(), Some((_, Then::SendOne | Then::SendAll))) {
-                continue;
-            }
-            for is_clock in [true, false] {
-                for plays in [true, false] {
-                    check(is_clock, plays, &sequence);
-                }
-            }
+    // Each with a thread of its own, as there are many sequences.
+    std::thread::scope(|scope| {
+        for (is_clock, echoes) in [(true, false), (true, true), (false, false)] {
+            let steps = &steps;
+            scope.spawn(move || check_all(is_clock, echoes, steps));
         }
-    }
+    });
 }

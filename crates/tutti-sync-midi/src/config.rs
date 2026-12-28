@@ -103,7 +103,8 @@ pub enum FollowSource {
 /// [`DeviceFollower::outgoing`](crate::DeviceFollower::outgoing) says what is sent when.
 ///
 /// Many drum machines answer only MIDI Start and Stop, not Machine Control. Such a device is
-/// followed, but a play or stop sent to it does nothing.
+/// followed, but a play or stop sent to it does nothing. A Song Position Pointer for it, which
+/// waits until it has stopped, is given up after 1 s of its playing on, with the play behind it.
 ///
 /// No answer is asked for, so a message that is lost after it was sent is not noticed (RP-013,
 /// "Open Loop vs. Closed Loop").

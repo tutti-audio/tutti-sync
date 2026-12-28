@@ -23,6 +23,13 @@ use crate::packet::PacketReader;
 /// The longest time between two polls while following.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+/// How long a device that was told to stop may still be heard to play, before it is taken not to
+/// answer Machine Control.
+const ANSWER: Duration = Duration::from_secs(1);
+
+/// The most messages that are due: a stop, a locate and a play.
+const DUE: usize = 3;
+
 /// The most packets one message to the device takes: eleven bytes, six to a packet.
 const PACKETS: usize = 3;
 
@@ -188,7 +195,8 @@ struct Restore {
 ///   [`Machine::advance`], and at [`deadline`](Self::deadline).
 /// - While it exists, give the app's own commands to [`command`](Self::command), not to the
 ///   machine.
-/// - Send what [`outgoing`](Self::outgoing) returns, if the device is driven, and call
+/// - Send what [`outgoing`](Self::outgoing) returns, if the device is driven, say so with
+///   [`mark_sent`](Self::mark_sent), and call
 ///   [`clear_outgoing`](Self::clear_outgoing) when the port it goes to is gone.
 ///
 /// [`new`](Self::new), [`set_config`](Self::set_config), [`command`](Self::command) and
@@ -252,7 +260,7 @@ pub struct DeviceFollower {
     own: ArrayVec<CommandId, { Machine::CAPACITY }>,
     restore: Restore,
     /// What is to be sent, in the order it is sent.
-    due: ArrayVec<Due, 3>,
+    due: ArrayVec<Due, DUE>,
     due_count: u64,
     /// Whether the app last asked the device to play or to stop, or it was last told to play,
     /// until the device is heard to do something of its own.
@@ -261,6 +269,10 @@ pub struct DeviceFollower {
     has_sent_stop: bool,
     /// The frame rate the device's time code last stated.
     stated_rate: Option<Rate>,
+    /// When a pointer that waits for the device to stop is given up.
+    pointer_limit: Option<Instant>,
+    /// Where the transport is to be moved if the engine does not move it.
+    moved_to: Option<Beat>,
     losses: FollowerLosses,
     has_changed: bool,
     is_finished: bool,
@@ -299,6 +311,8 @@ impl DeviceFollower {
             motion_asked: None,
             has_sent_stop: false,
             stated_rate: None,
+            pointer_limit: None,
+            moved_to: None,
             losses: FollowerLosses::default(),
             has_changed: false,
             is_finished: false,
@@ -371,7 +385,7 @@ impl DeviceFollower {
         if let Some(code) = self.reader.time_code_read() {
             self.stated_rate = Some(code.rate());
         }
-        self.hear(played);
+        self.hear(played, at);
         let Some(follower) = &mut self.follower else {
             return false;
         };
@@ -420,11 +434,30 @@ impl DeviceFollower {
     ) -> Polled {
         let played = self.reader.source_plays();
         let lost = self.reader.on_timeout(now);
-        self.hear(played);
+        self.hear(played, now);
+        // Silence is asked first: a device that fell silent is heard to have stopped.
+        if self.waits() && self.pointer_limit.is_some_and(|limit| limit <= now) {
+            // The device does not answer: the pointer, and what is behind it.
+            self.clear_outgoing();
+        }
         if let Some(follower) = &mut self.follower {
             if let Some(event) = lost {
                 follower.source(event);
             }
+            if let Some(to) = self.moved_to.take()
+                && follower.status().following != Following::Armed
+            {
+                let seek = Command::Seek {
+                    to,
+                    at: At::NextBlock,
+                };
+                if self.queue(machine, seek, position.reachable()).is_err() {
+                    self.losses.commands += Losses::refused(1);
+                    self.moved_to = Some(to);
+                }
+            }
+        }
+        if let Some(follower) = &mut self.follower {
             if let Some(heard) = position.heard {
                 let commands = follower.step(
                     machine.transport(),
@@ -598,19 +631,26 @@ impl DeviceFollower {
         self.look_for_the_end(machine);
     }
 
-    /// Returns whether the following has ended, the app's tempo map and loop are in force, and
-    /// nothing of this value waits in the machine. It can be dropped then.
+    /// Returns whether the following has ended, the app's tempo map and loop are in force,
+    /// nothing of this value waits in the machine and no message is due. It can be dropped then.
     ///
-    /// It is as of the last [`poll`](Self::poll) or [`end`](Self::end).
+    /// If you have stopped sending, call [`clear_outgoing`](Self::clear_outgoing). To know when
+    /// to close the port the messages go to, ask [`has_outgoing`](Self::has_outgoing), which does
+    /// not wait for the tempo and loop: without a sound card those can take as long as the
+    /// program lives.
+    ///
+    /// The machine's part is as of the last [`poll`](Self::poll) or [`end`](Self::end).
     ///
     /// [`DeviceFollower`] has an example.
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        self.is_finished
+        self.is_finished && self.due.is_empty()
     }
 
     /// Returns when to [`poll`](Self::poll) next, if nothing else calls for it before: in 10 ms
-    /// or sooner while following, and `None` once ended.
+    /// or sooner while following. Once ended it is `None`, but for a pointer that waits for the
+    /// device to stop: then it is when the device is taken to have fallen silent, or when the
+    /// pointer is given up, whichever comes first.
     ///
     /// An ended value waits for room in the machine's queue, which only a
     /// [`Machine::advance`] makes. Poll after each.
@@ -638,10 +678,18 @@ impl DeviceFollower {
     /// ```
     #[must_use]
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
-        let follower = self.follower.as_ref()?;
-        let soon = now.checked_add(POLL_INTERVAL)?;
-        let sooner = [self.reader.deadline(), follower.deadline()];
-        let next = sooner.into_iter().flatten().fold(soon, Instant::min);
+        let limit = self.pointer_limit.filter(|_| self.waits());
+        let next = match &self.follower {
+            Some(follower) => {
+                let soon = now.checked_add(POLL_INTERVAL)?;
+                let sooner = [self.reader.deadline(), follower.deadline(), limit];
+                sooner.into_iter().flatten().fold(soon, Instant::min)
+            }
+            None => {
+                let limit = limit?;
+                self.reader.deadline().map_or(limit, |lost| lost.min(limit))
+            }
+        };
         Some(next.max(now))
     }
 
@@ -698,6 +746,9 @@ impl DeviceFollower {
     /// refuses it, send it at a later call. Send all its packets in one call to a port that takes
     /// a call whole or not at all, as they are parts of one message.
     ///
+    /// `None` can also mean that a message waits: [`has_outgoing`](Self::has_outgoing) says
+    /// whether one does.
+    ///
     /// Call [`clear_outgoing`](Self::clear_outgoing) when the port is gone, not when it is full,
     /// so that nothing is sent long after it was asked for; and after [`end`](Self::end), once you
     /// stop sending.
@@ -718,8 +769,14 @@ impl DeviceFollower {
     ///
     /// A Song Position Pointer may only be sent to a device that does not play (MIDI 1.0 p.29), so
     /// a seek while it is to play is a stop, the pointer and a play, and the pointer waits until
-    /// the device is heard to have stopped. A beat that no pointer can state, before 0 or past
+    /// the device is heard to have stopped, or has fallen silent. A device still heard to play
+    /// 1 s after the stop was sent does not answer Machine Control: the pointer and the play are
+    /// dropped and counted at the next poll. A beat that no pointer can state, before 0 or past
     /// 4095.75, is dropped and counted.
+    ///
+    /// A stop soon after a seek can leave a device that follows time code short of the place: it
+    /// cancels a locate that is still under way, and nothing says when one is finished
+    /// (RP-013 p.28).
     ///
     /// A play that is next is dropped when the device starts by itself.
     ///
@@ -733,7 +790,7 @@ impl DeviceFollower {
     /// # use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
     /// # use tutti_sync_midi::tutti_sync::tutti_timeline::{At, Command, Machine, Transport};
     /// # use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-    /// # use tutti_sync_midi::tutti_ump::Group;
+    /// # use tutti_sync_midi::tutti_ump::{Group, Instant};
     /// # use tutti_sync_midi::tutti_universal_sysex::Recipient;
     /// # use tutti_sync_midi::tutti_universal_sysex::mtc::Rate;
     /// # let map = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -747,38 +804,135 @@ impl DeviceFollower {
     /// follower.command(&mut machine, &position, Command::Play { at: At::NextBlock })?;
     ///
     /// let message = follower.outgoing().unwrap();
-    /// // Send `message.packets`, and then:
-    /// follower.mark_sent(&message);
+    /// // Send `message.packets`, and then, with the time they are sent for:
+    /// follower.mark_sent(&message, Instant::from_micros(0));
     /// assert!(follower.outgoing().is_none());
     /// # Ok::<(), tutti_sync_midi::tutti_sync::tutti_timeline::CommandError>(())
     /// ```
     #[must_use]
     pub fn outgoing(&self) -> Option<Outgoing> {
         let control = self.config.control?;
-        let due = self.due.first()?;
+        let due = self.due.first().filter(|_| !self.waits())?;
         Some(Outgoing {
             packets: self.packets(due.ask, control)?,
             number: due.number,
         })
     }
 
-    /// Says that `sent` was taken by the port, so that it is not due any more.
+    /// Says that `sent` was taken by the port, to be sent at `at`, so that it is not due any
+    /// more. Returns whether a [`poll`](Self::poll) is due for it.
     ///
-    /// If a newer message has taken its place meanwhile, the newer one stays due.
+    /// A Song Position Pointer sets the position of who receives it, whether that says so or not.
+    /// So the transport goes there too, unless the following has ended. A device that then starts
+    /// with Start, not Continue, goes to the beginning, and the transport with it.
+    ///
+    /// If a newer message has taken the place of `sent` meanwhile, the newer one stays due.
     ///
     /// [`outgoing`](Self::outgoing) has an example.
-    pub fn mark_sent(&mut self, sent: &Outgoing) {
+    pub fn mark_sent(&mut self, sent: &Outgoing, at: Instant) -> bool {
         let Some(index) = self.due.iter().position(|due| due.number == sent.number) else {
-            return;
+            return false;
         };
-        let timed = matches!(self.config.source, FollowSource::TimeCode { .. });
+        let clock = self.config.source == FollowSource::MidiClock;
         match self.due.remove(index).ask {
-            Ask::Stop => self.has_sent_stop = true,
-            Ask::Locate(_) if timed => self.has_sent_stop = true,
+            Ask::Stop => {
+                self.has_sent_stop = true;
+                if clock {
+                    self.pointer_limit = at.checked_add(ANSWER);
+                }
+                false
+            }
+            Ask::Locate(beat) => self.located(beat, at),
             // Until it is heard to, a device that was told to play is taken to play.
-            Ask::Play => self.motion_asked = Some(true),
-            _ => {}
+            Ask::Play => {
+                self.motion_asked = Some(true);
+                false
+            }
         }
+    }
+
+    /// Takes out all that is due, in order, a message that would still wait included. None of it
+    /// is counted as lost, or taken as sent.
+    ///
+    /// It is for a configuration that drives another device: call it before
+    /// [`set_config`](Self::set_config), and send what it returns to the old one, which a stop
+    /// asked for just before must still reach. A Song Position Pointer in it is meant to follow
+    /// its stop at once. Like [`clear_outgoing`](Self::clear_outgoing) it forgets what was asked
+    /// of the device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_sync_midi::{DeviceFollower, FollowConfig, MachineControl, RenderPosition};
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::{At, Command, Machine, StopMode, Transport};
+    /// # use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
+    /// # use tutti_sync_midi::tutti_ump::Group;
+    /// # use tutti_sync_midi::tutti_universal_sysex::Recipient;
+    /// # use tutti_sync_midi::tutti_universal_sysex::mtc::Rate;
+    /// # let map = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport =
+    /// #     Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(480));
+    /// # let mut machine = Machine::new(transport);
+    /// # let position = RenderPosition::new(Frame::ZERO, Samples::ZERO);
+    /// let mut config = FollowConfig::midi_clock();
+    /// config.control = Some(MachineControl::new(Recipient::AllCall, Group::MIN, Rate::Fps25));
+    /// let (mut follower, _) =
+    ///     DeviceFollower::new(config.clone(), &mut machine, &position);
+    /// let stop = Command::Stop { at: At::NextBlock, mode: StopMode::Pause };
+    /// follower.command(&mut machine, &position, stop)?;
+    ///
+    /// let rest = follower.take_outgoing();
+    /// assert_eq!(rest.len(), 1); // Send these to the old device.
+    /// config.control = None;
+    /// let _ = follower.set_config(config, &mut machine, &position);
+    /// assert_eq!(follower.losses().messages.refused, 0);
+    /// # Ok::<(), tutti_sync_midi::tutti_sync::tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use = "the messages are still to be sent"]
+    pub fn take_outgoing(&mut self) -> ArrayVec<Outgoing, DUE> {
+        let Some(control) = self.config.control else {
+            return ArrayVec::new();
+        };
+        let taken = self.due.iter().filter_map(|due| {
+            Some(Outgoing {
+                packets: self.packets(due.ask, control)?,
+                number: due.number,
+            })
+        });
+        let taken = taken.collect();
+        self.due.clear();
+        // What the app asked for is no more for this device.
+        self.motion_asked = None;
+        taken
+    }
+
+    /// Returns whether a message is due, one that waits included.
+    ///
+    /// Once the following has ended and this is `false`, the port the messages go to can be
+    /// closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_sync_midi::{DeviceFollower, FollowConfig, RenderPosition};
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
+    /// # use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Transport};
+    /// # use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
+    /// # let map = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport =
+    /// #     Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(480));
+    /// # let mut machine = Machine::new(transport);
+    /// # let position = RenderPosition::new(Frame::ZERO, Samples::ZERO);
+    /// let (follower, _) =
+    ///     DeviceFollower::new(FollowConfig::midi_clock(), &mut machine, &position);
+    /// assert!(!follower.has_outgoing());
+    /// ```
+    #[must_use]
+    pub fn has_outgoing(&self) -> bool {
+        !self.due.is_empty()
     }
 
     /// Drops every message that is due, and counts each in
@@ -1023,8 +1177,44 @@ impl DeviceFollower {
             && self.own.is_empty();
     }
 
-    /// Takes note of what the device did of its own, from whether it played before.
-    fn hear(&mut self, played: bool) {
+    /// Whether the next message is a pointer that may not be sent yet.
+    fn waits(&self) -> bool {
+        self.config.source == FollowSource::MidiClock
+            && self.reader.source_plays()
+            && self
+                .due
+                .first()
+                .is_some_and(|due| matches!(due.ask, Ask::Locate(_)))
+    }
+
+    /// The device was sent to `beat`. Returns whether a poll is due for it.
+    fn located(&mut self, beat: Beat, at: Instant) -> bool {
+        let mut beat = beat;
+        let mut events = None;
+        if self.config.source == FollowSource::MidiClock {
+            // Only a beat that a pointer can state is due.
+            let Some(sixteenth) = sixteenth(beat) else {
+                return false;
+            };
+            beat = Beat::new(f64::from(sixteenth.get()) / 4.0);
+            events = Some(self.reader.point(sixteenth, at));
+        } else {
+            self.has_sent_stop = true;
+        }
+        let Some(follower) = &mut self.follower else {
+            return false;
+        };
+        for event in events.into_iter().flatten() {
+            follower.source(event);
+        }
+        // The engine heeds no move of the source once the app has stopped it, and a stop of the
+        // app before the next poll drops one it has heeded: the poll asks which it is.
+        self.moved_to = Some(beat);
+        true
+    }
+
+    /// Takes note of what the device did of its own, by `now`, from whether it played before.
+    fn hear(&mut self, played: bool, now: Instant) {
         let plays = self.reader.source_plays();
         if plays == played {
             return;
@@ -1032,6 +1222,11 @@ impl DeviceFollower {
         if plays {
             self.has_sent_stop = false;
             self.motion_asked = None;
+            // A pointer waits no longer for a device that has started again than for one that
+            // was told to stop.
+            if self.waits() {
+                self.pointer_limit = now.checked_add(ANSWER);
+            }
             // It has started by itself: it needs no play. One behind a stop or a locate does.
             if self.due.first().is_some_and(|due| due.ask == Ask::Play) {
                 self.due.remove(0);
@@ -1104,15 +1299,12 @@ impl DeviceFollower {
         }
     }
 
-    /// The packets that say `ask`, or `None` while it cannot be said.
+    /// The packets that say `ask`, or `None` if it cannot be said.
     fn packets(&self, ask: Ask, control: MachineControl) -> Option<ArrayVec<Ump, PACKETS>> {
         let command = match (ask, self.config.source) {
             (Ask::Play, _) => Control::DeferredPlay,
             (Ask::Stop, _) => Control::Stop,
             (Ask::Locate(beat), FollowSource::MidiClock) => {
-                if self.reader.source_plays() {
-                    return None;
-                }
                 let pointer = SystemMessage::Common(Common::SongPositionPointer(sixteenth(beat)?));
                 let mut packets = ArrayVec::new();
                 packets.push(Ump::from(Message::System(control.group, pointer)));

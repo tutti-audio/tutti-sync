@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use core::time::Duration;
 
+use tutti_midi1::U14;
 use tutti_midi1::system::{Common, Message as SystemMessage, QuarterFrame, RealTime};
 use tutti_sync::arrayvec::ArrayVec;
 use tutti_sync::{Position, Reading, SourceEvent};
@@ -14,6 +15,7 @@ use tutti_universal_sysex::universal::{
 };
 use tutti_universal_sysex::{DeviceId, Universal};
 
+use crate::ClockEvents;
 use crate::clock::ClockReader;
 use crate::mtc::MtcReader;
 
@@ -368,6 +370,24 @@ impl PacketReader {
         match self.group {
             Some(group) => readers[usize::from(group.get())].time_code(),
             None => readers.iter().find_map(MtcReader::time_code),
+        }
+    }
+
+    /// Takes note that the followed device was sent the Song Position `pointer` at `at`, as
+    /// [`ClockReader::point`] does. It chooses no group: while none is chosen, every group's
+    /// reader takes it, so that whichever the device speaks on has it.
+    pub(crate) fn point(&mut self, pointer: U14, at: Instant) -> ClockEvents {
+        let SourceReaders::Clock(readers) = &mut self.sources else {
+            return ClockEvents::new();
+        };
+        match self.group {
+            Some(group) => readers[usize::from(group.get())].point(pointer, at),
+            None => readers
+                .iter_mut()
+                .map(|reader| reader.point(pointer, at))
+                .fold(ClockEvents::new(), |all, events| {
+                    if all.is_empty() { events } else { all }
+                }),
         }
     }
 

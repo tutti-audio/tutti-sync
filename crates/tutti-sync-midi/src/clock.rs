@@ -1,5 +1,6 @@
 use crate::MIDI_CLOCK_TICKS;
-use tutti_midi1::system::{Message, RealTime};
+use tutti_midi1::U14;
+use tutti_midi1::system::{Common, Message, RealTime};
 use tutti_midi1::transport::{Event, Follower};
 use tutti_sync::arrayvec::ArrayVec;
 use tutti_sync::tutti_units::{Beat, Bpm};
@@ -206,6 +207,15 @@ impl ClockReader {
     pub(crate) fn plays(&self) -> bool {
         self.transport.is_playing()
             && !(self.transport.is_lost() && self.ticks.deadline().is_none())
+    }
+
+    /// Takes note that the source was sent the Song Position `pointer` at `at`: it stands there
+    /// now, whether it says so or not. A source that plays ignores it, and one that fell silent
+    /// is taken to have stopped. Returns what that says of the source.
+    pub(crate) fn point(&mut self, pointer: U14, at: Instant) -> ClockEvents {
+        let message = Message::Common(Common::SongPositionPointer(pointer));
+        let events = self.transport.receive(message);
+        events.filter_map(|event| source_event(event, at)).collect()
     }
 
     /// Takes a source that was lost for one that stopped, and returns its stop.
