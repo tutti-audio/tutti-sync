@@ -15,8 +15,8 @@ categories = ["multimedia::audio", "no-std"]
 workspace = true
 
 [features]
-# `Serialize` and `Deserialize` of what `tutti-sync` and `tutti-universal-sysex` have them for.
-serde = ["tutti-sync/serde", "tutti-universal-sysex/serde"]
+# `Serialize` and `Deserialize` of the settings: `FollowConfig` and what is in it.
+serde = ["dep:serde", "tutti-sync/serde", "tutti-ump/serde", "tutti-universal-sysex/serde"]
 
 [dependencies]
 # The events the reader gives and the tick follower it reads clocks with.
@@ -28,9 +28,11 @@ tutti-midi1 = { workspace = true }
 tutti-universal-sysex = { workspace = true }
 # The device a controller's buttons are sent to.
 tutti-machine-control = { workspace = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 assert_no_alloc = { version = "1.1.2", default-features = false }
+serde_json = { workspace = true }
 # `tests/midi/mtc_out.rs`: what `MtcOut` sends, from a node rig, into the reader and the
 # follower.
 tutti-nodes-midi = { workspace = true }

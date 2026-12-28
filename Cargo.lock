@@ -765,6 +765,8 @@ name = "tutti-sync-midi"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "serde",
+ "serde_json",
  "tutti-graph-node",
  "tutti-machine-control",
  "tutti-midi1",

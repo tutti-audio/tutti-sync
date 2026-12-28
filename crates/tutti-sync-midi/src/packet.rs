@@ -359,6 +359,26 @@ impl PacketReader {
         self.group
     }
 
+    /// The time code the chosen group was last known to be in: none for MIDI Clock.
+    pub(crate) fn time_code_read(&self) -> Option<TimeCode> {
+        let index = usize::from(self.group?.get());
+        match &self.sources {
+            SourceReaders::Clock(_) => None,
+            SourceReaders::TimeCode { readers, .. } => readers[index].time_code(),
+        }
+    }
+
+    /// Whether the chosen group's source plays, as far as has been heard of it.
+    pub(crate) fn source_plays(&self) -> bool {
+        self.group.is_some_and(|group| {
+            let index = usize::from(group.get());
+            match &self.sources {
+                SourceReaders::Clock(readers) => readers[index].plays(),
+                SourceReaders::TimeCode { readers, .. } => readers[index].plays(),
+            }
+        })
+    }
+
     /// Takes note that the port closed at `at`. A source that was running is lost at once (at
     /// `at`, or at its [`deadline`](Self::deadline) if that had passed already), and
     /// the reader is then as new. A device that played on meanwhile has no place in the song until

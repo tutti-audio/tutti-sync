@@ -7,7 +7,9 @@ use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::sample_dump::{Handshake, HandshakeFlag};
 use tutti_sync_midi::tutti_universal_sysex::universal::RealTime as UniversalRealTime;
 use tutti_sync_midi::tutti_universal_sysex::{Addressed, DeviceId, Recipient, Universal};
-use tutti_sync_midi::{ClockReader, MmcReader, MtcReader, PacketReader};
+use tutti_sync_midi::{
+    ClockReader, DeviceFollower, FollowConfig, MmcReader, MtcReader, PacketReader, RenderPosition,
+};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -152,4 +154,28 @@ fn reading_packets_does_not_allocate() {
         core::hint::black_box((reader.group(), reader.deadline()));
     });
     assert_eq!(reader.group(), None);
+}
+
+/// Packets are taken without allocating, over a start, a loss and a return.
+#[test]
+fn a_follower_takes_packets_without_allocating() {
+    let packet = |message| {
+        Ump::from(tutti_sync_midi::tutti_ump::Message::System(
+            Group::MIN,
+            message,
+        ))
+    };
+    let mut rig = crate::device::Rig::new(120.0);
+    let position: RenderPosition = rig.position_now();
+    let (mut follower, _) =
+        DeviceFollower::new(FollowConfig::midi_clock(), &mut rig.machine, &position);
+    let start = packet(Message::RealTime(RealTime::Start));
+    let clock = packet(Message::RealTime(RealTime::TimingClock));
+    assert_no_alloc(|| {
+        follower.receive(start, Instant::from_micros(0));
+        for n in 0..96 {
+            let at = n * 20_000 + if n < 48 { 0 } else { 3_000_000 };
+            core::hint::black_box(follower.receive(clock, Instant::from_micros(at)));
+        }
+    });
 }

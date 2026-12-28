@@ -147,8 +147,12 @@
 //!
 //! # Which type do you need?
 //!
-//! **To follow what a port sends**, as packets, use a [`PacketReader`]. It reads MIDI Clock or
-//! time code, and keeps to one group.
+//! **To have a transport follow a device**, use a [`DeviceFollower`]. It takes the port's packets,
+//! drives your [`Machine`](tutti_sync::tutti_timeline::Machine), gives your tempo and loop back at
+//! the end, and says what to send a device that is to be driven by Machine Control.
+//!
+//! **To read what a port sends**, as packets, without a transport, use a [`PacketReader`]. It reads
+//! MIDI Clock or time code, and keeps to one group.
 //!
 //! **For MIDI Clock you have taken out of its packets**, use a [`ClockReader`].
 //!
@@ -171,6 +175,8 @@
 extern crate alloc;
 
 mod clock;
+mod config;
+mod device;
 mod mmc;
 mod mtc;
 mod packet;
@@ -182,6 +188,8 @@ pub use tutti_ump;
 pub use tutti_universal_sysex;
 
 pub use clock::{ClockCounts, ClockEvents, ClockReader};
+pub use config::{FollowConfig, FollowSource, MachineControl};
+pub use device::{CommandRoute, DeviceFollower, FollowerLosses, Outgoing, Polled, RenderPosition};
 pub use mmc::{MmcReader, MmcRequest, MmcRequests, mmc_commands};
 pub use mtc::{MtcEvents, MtcReader};
 pub use packet::{PacketEvents, PacketReader};
