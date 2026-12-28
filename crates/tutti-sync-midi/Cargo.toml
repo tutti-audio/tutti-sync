@@ -16,7 +16,14 @@ workspace = true
 
 [features]
 # `Serialize` and `Deserialize` of the settings: `FollowConfig` and what is in it.
-serde = ["dep:serde", "tutti-sync/serde", "tutti-ump/serde", "tutti-universal-sysex/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-sync/serde",
+    "tutti-ump/serde",
+    "tutti-universal-sysex/serde",
+    "tutti-midi1/serde",
+]
 
 [dependencies]
 # The events the reader gives and the tick follower it reads clocks with.
