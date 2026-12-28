@@ -318,17 +318,6 @@ fn a_stop_of_a_time_source_goes_to_where_it_stands() {
     assert_eq!(published(&rig), &song());
 }
 
-#[test]
-fn unfollow_gives_back_the_apps_map_unscaled() {
-    let mut rig = Rig::of(CODE, song(), None);
-    let tape = Tape::play(&rig, 0.0, 1.25);
-    tape.roll(&mut rig, 100);
-    let commands = rig.follower.clone().unfollow();
-    rig.give(&commands);
-    rig.render();
-    assert_eq!(published(&rig), &song());
-}
-
 /// The blocks a transport following `tape` rolls on for after its last reading, at the step
 /// that stops it. The source is lost 50 ms after that reading.
 fn lose(rig: &mut Rig, tape: &Tape) -> u64 {

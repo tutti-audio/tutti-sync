@@ -111,8 +111,8 @@ pub enum Intent {
     Stop,
     /// Move to a beat. The source is what moves: see [`Ask::Locate`].
     Seek(Beat),
-    /// Change the tempo map (the tempo at each beat of the song), which [`Follower::unfollow`]
-    /// gives back.
+    /// Change the tempo map (the tempo at each beat of the song), which [`Follower::app`] then
+    /// has.
     ///
     /// With a source that states beats the change is not heard while following, since the source
     /// sets the tempo. So an app can show its tempo control as inactive.
@@ -251,7 +251,8 @@ struct Source {
 ///
 /// Call [`source`](Self::source) with each event of the source's reader, and [`step`](Self::step)
 /// once a block. A new follower is *armed*: the transport starts when the source does.
-/// [`unfollow`](Self::unfollow) gives your tempo map and loop back.
+/// When you stop following, give your transport the tempo map and loop of [`app`](Self::app) again,
+/// and drop the follower.
 ///
 /// While following, write play, stop, seek, tempo and loop through [`intent`](Self::intent), not to
 /// the machine.
@@ -414,7 +415,6 @@ pub struct Follower {
     /// The frame of the latest commands, and whether the transport rolls after them.
     issued: Option<Frame>,
     will_roll: bool,
-    next_block: Frame,
     trim: Trim,
     /// The frame of the last correction.
     corrected: Option<Frame>,
@@ -447,7 +447,6 @@ impl Follower {
             took_position: false,
             issued: None,
             will_roll: false,
-            next_block: Frame::ZERO,
             trim: Trim::default(),
             corrected: None,
             over: None,
@@ -608,7 +607,6 @@ impl Follower {
         next_block: Frame,
         latency: Samples,
     ) -> Commands {
-        self.next_block = next_block;
         let target = next_block + latency + transport.max_block();
         // A change queued in the snapshot is in force from its own frame, advanced to or not:
         // `moving_now` is what is in force as this block starts, `transport` what will be where
@@ -963,8 +961,8 @@ impl Follower {
     ///
     /// Without this it takes them from the transport at its first [`step`](Self::step) or
     /// [`intent`](Self::intent). That is wrong if the transport does not have them yet: a command
-    /// of yours is still waiting, or an earlier follower's [`unfollow`](Self::unfollow) has not
-    /// taken effect.
+    /// of yours is still waiting, or the ones given back after an earlier follower have not taken
+    /// effect.
     ///
     /// # Examples
     ///
@@ -972,7 +970,6 @@ impl Follower {
     ///
     /// ```
     /// use tutti_sync::{AppTransport, FollowSettings, Follower};
-    /// use tutti_sync::tutti_timeline::Command;
     /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
     /// use tutti_sync::tutti_units::Bpm;
     ///
@@ -982,10 +979,9 @@ impl Follower {
     /// };
     /// let first = Follower::new(FollowSettings::default()).with_app(app.clone());
     /// let kept = first.app().cloned().unwrap();
-    /// let restore = first.unfollow();
-    /// assert!(matches!(&restore[0], Command::Tempo { map, .. } if *map == app.tempo_map));
+    /// drop(first);
     ///
-    /// // The transport has not taken `restore` yet, so say what it says.
+    /// // The transport may not have them yet, so say what they are.
     /// let second = Follower::new(FollowSettings::default()).with_app(kept);
     /// assert_eq!(second.app(), Some(&app));
     /// ```
@@ -995,8 +991,8 @@ impl Follower {
         self
     }
 
-    /// Returns your program's tempo map and loop, with the edits made while following: what
-    /// [`unfollow`](Self::unfollow) gives back. `None` until the follower has been told them or
+    /// Returns your program's tempo map and loop, with the edits made while following: what to
+    /// give the transport when you stop following. `None` until the follower has been told them or
     /// has looked at the transport.
     ///
     /// See [`with_app`](Self::with_app) for an example.
@@ -1005,8 +1001,8 @@ impl Follower {
         self.kept.as_ref()
     }
 
-    /// Returns your program's tempo map: the one [`unfollow`](Self::unfollow) gives back, with the
-    /// edits made while following.
+    /// Returns your program's tempo map: the one [`app`](Self::app) has, with the edits made while
+    /// following.
     ///
     /// While following, `transport` has another map, at the source's tempo or speed. So work out
     /// from this one whatever you tell the source about a beat. Before the follower has given the
@@ -1037,55 +1033,6 @@ impl Follower {
         self.kept
             .as_ref()
             .map_or_else(|| transport.tempo_map(), |kept| &kept.tempo_map)
-    }
-
-    /// Stops following and returns the commands that give your program its tempo map and loop back.
-    ///
-    /// They include the edits made while following. The transport rolls on or stays stopped, as it
-    /// is. Your map goes back whole, its past included, so what is placed by the seconds since a
-    /// beat moves once here.
-    ///
-    /// # Examples
-    ///
-    /// A follower that never looked at the transport, and was not told, has nothing to give back:
-    ///
-    /// ```
-    /// use tutti_sync::{FollowSettings, Follower, Intent};
-    /// use tutti_sync::tutti_timeline::Transport;
-    /// use tutti_sync::tutti_timeline::tutti_music::MeterMap;
-    /// use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-    /// use tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
-    ///
-    /// assert!(Follower::new(FollowSettings::default()).unfollow().is_empty());
-    ///
-    /// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
-    /// let transport =
-    ///     Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let mut follower = Follower::new(FollowSettings::default());
-    /// follower.intent(Intent::Loop(None), &transport, Frame::ZERO);
-    /// // The tempo map and the loop.
-    /// assert_eq!(follower.unfollow().len(), 2);
-    /// ```
-    #[must_use]
-    pub fn unfollow(self) -> Commands {
-        let mut commands = Commands::new();
-        let Some(kept) = self.kept else {
-            return commands;
-        };
-        // Not before a command already given, which would undo this.
-        let at = match self.issued {
-            Some(frame) if frame > self.next_block => At::Frame(frame),
-            _ => At::NextBlock,
-        };
-        commands.push(Command::Tempo {
-            map: kept.tempo_map,
-            at,
-        });
-        commands.push(Command::Loop {
-            region: kept.loop_region,
-            at,
-        });
-        commands
     }
 
     /// Returns what the follower is doing now.

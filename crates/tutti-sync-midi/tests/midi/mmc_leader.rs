@@ -1,43 +1,16 @@
-//! What a follower asks of its source, as Machine Control. The bytes are RP-013's: the command
-//! codes of its examples, and the Standard Time Code of p. 7.
+//! What a `DeviceFollower` asks of its device, as Machine Control. The bytes are RP-013's: the
+//! command codes of its examples, and the Standard Time Code of p. 7.
 
-use tutti_sync_midi::TIME_CODE_FOLLOW;
-use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
-use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Transport};
-use tutti_sync_midi::tutti_sync::tutti_units::{
-    Beat, Bpm, Frame, PlaybackRate, SampleRate, Samples, Seconds,
-};
-use tutti_sync_midi::tutti_sync::{Ask, Follower, Heard, Intent, Position, Reading, SourceEvent};
-use tutti_sync_midi::tutti_ump::{Instant, sysex7};
-use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate};
+use tutti_sync_midi::tutti_midi1::system::{Common, Message as System};
+use tutti_sync_midi::tutti_sync::tutti_timeline::{At, Command, StopMode};
+use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Seconds};
+use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump, sysex7};
+use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::{DeviceId, read};
-use tutti_sync_midi::{MmcReader, MmcRequest, mmc_commands};
+use tutti_sync_midi::{FollowConfig, MachineControl, MmcReader, MmcRequest};
 
+use crate::device::Rig;
 use crate::mtc::labels;
-
-const BLOCK: usize = 480;
-
-/// An app at 120 bpm: beat `n` is `n / 2` seconds in.
-fn app() -> Transport {
-    Transport::new(
-        TempoMap::constant(Bpm::new(120.0).unwrap()),
-        MeterMap::default(),
-        SampleRate::HZ_48000,
-        Samples::new(BLOCK),
-    )
-}
-
-/// What a device `01` reads from what `ask` is sent as, at the origin it was sent from.
-fn sent(ask: Ask, transport: &Transport, origin: Labels, rate: Rate) -> Vec<u8> {
-    let follower = Follower::new(TIME_CODE_FOLLOW);
-    let commands = mmc_commands(ask, &follower, transport, origin, rate);
-    framed(
-        commands
-            .payload(DeviceId::new(1).unwrap().into())
-            .as_bytes(),
-    )
-}
 
 /// A payload as it goes on the wire.
 fn framed(payload: &[u8]) -> Vec<u8> {
@@ -47,27 +20,70 @@ fn framed(payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// What a device `01` that follows from `origin`, at `rate`, is sent for `command` of an app at
+/// 120 bpm: beat `n` is `n / 2` seconds in.
+fn sent(command: Command, origin: Labels, rate: Rate) -> Vec<u8> {
+    let mut rig = Rig::new(120.0);
+    let mut config = FollowConfig::time_code(origin);
+    let device = DeviceId::new(1).unwrap().into();
+    config.control = Some(MachineControl::new(device, Group::MIN));
+    let mut follower = rig.follow(config);
+    // A locate is in the device's rate, so it must have stated one. A play is asked only of a
+    // device that does not roll.
+    let quarter_frames = if matches!(command, Command::Seek { .. }) {
+        16
+    } else {
+        0
+    };
+    for n in 0..quarter_frames {
+        let time = TimeCode::from_frame_count(90_000 + 2 * (n / 8), rate);
+        let piece = time.quarter_frames().frames()[(n % 8) as usize];
+        let message = System::Common(Common::QuarterFrame(piece));
+        let packet = Ump::from(Message::System(Group::MIN, message));
+        follower.receive(packet, Instant::from_micros(n * 10_000));
+    }
+    rig.command(&mut follower, command);
+    let message = follower.outgoing().unwrap();
+    let mut bytes = Vec::new();
+    for packet in message.packets {
+        let Ok(Message::SysEx7(_, packet)) = Message::try_from(packet) else {
+            panic!("not System Exclusive: {packet:?}");
+        };
+        bytes.extend_from_slice(packet.bytes());
+    }
+    framed(&bytes)
+}
+
+fn locate(beat: f64, origin: Labels, rate: Rate) -> Vec<u8> {
+    let command = Command::Seek {
+        to: Beat::new(beat),
+        at: At::NextBlock,
+    };
+    sent(command, origin, rate)
+}
+
 #[test]
 fn play_is_deferred_play_and_stop_is_stop() {
-    let transport = app();
     let midnight = labels(0, 0, 0, 0);
+    let play = Command::Play { at: At::NextBlock };
+    let stop = Command::Stop {
+        at: At::NextBlock,
+        mode: StopMode::Pause,
+    };
     assert_eq!(
-        sent(Ask::Play, &transport, midnight, Rate::Fps25),
+        sent(play, midnight, Rate::Fps25),
         [0xF0, 0x7F, 0x01, 0x06, 0x03, 0xF7]
     );
     assert_eq!(
-        sent(Ask::Stop, &transport, midnight, Rate::Fps25),
+        sent(stop, midnight, Rate::Fps25),
         [0xF0, 0x7F, 0x01, 0x06, 0x01, 0xF7]
     );
 }
 
-/// The time code is the origin plus the beat's time, at the rate asked for, with subframes.
+/// The time code is the origin plus the beat's time, at the rate the device stated, with
+/// subframes.
 #[test]
 fn a_locate_states_the_time_code_of_the_beat() {
-    let transport = app();
-    let locate = |beat: f64, origin: Labels, rate: Rate| {
-        sent(Ask::Locate(Beat::new(beat)), &transport, origin, rate)
-    };
     let target = |time: [u8; 5]| {
         let mut payload = vec![0x7F, 0x01, 0x06, 0x44, 0x06, 0x01];
         payload.extend(time);
@@ -100,64 +116,4 @@ fn a_locate_states_the_time_code_of_the_beat() {
     // A finished locate enters PAUSE (RP-013 p.29 note 4).
     let asked = [MmcRequest::Locate(Seconds::new(2.0)), MmcRequest::Pause];
     assert!(reader.receive(&message).eq(asked));
-}
-
-/// While following a source at one and a half times its speed the published map runs at it, and
-/// the time code asked of the source is from the app's own.
-#[test]
-fn a_locate_is_from_the_app_s_map_not_the_published_one() {
-    let mut machine = Machine::new(app());
-    let mut follower = Follower::new(TIME_CODE_FOLLOW);
-    for block in 0..100u64 {
-        let now = Frame::new(block * BLOCK as u64);
-        let seconds = block as f64 * 0.01;
-        let at = Instant::from_micros(block * 10_000);
-        let time = Seconds::new(1.5 * seconds);
-        if block == 0 {
-            follower.source(SourceEvent::Start {
-                at,
-                position: Position::Time(time),
-            });
-        }
-        follower.source(SourceEvent::Timing {
-            at,
-            reading: Reading::Time {
-                time: Some(time),
-                speed: PlaybackRate::new(1.5),
-            },
-            locked: true,
-        });
-        let heard = Heard { frame: now, at };
-        for command in follower.step(machine.transport(), heard, now, Samples::new(BLOCK)) {
-            machine.command(command, now).unwrap();
-        }
-        let end = Frame::new((block + 1) * BLOCK as u64);
-        while let Some(due) = machine.deadline().filter(|due| *due < end) {
-            machine.advance(due);
-        }
-    }
-    // Beat 4 is 2 s in the app's map, and about 1.33 s in the published one.
-    let published = machine.transport().tempo_map().seconds_at(Beat::new(4.0));
-    assert!(published.get() < 1.4, "{published:?}");
-
-    let reply = follower.intent(
-        Intent::Seek(Beat::new(4.0)),
-        machine.transport(),
-        Frame::new(48_000),
-    );
-    let commands = mmc_commands(
-        reply.ask.unwrap(),
-        &follower,
-        machine.transport(),
-        labels(1, 0, 0, 0),
-        Rate::Fps25,
-    );
-    assert_eq!(
-        commands
-            .payload(DeviceId::new(1).unwrap().into())
-            .as_bytes(),
-        [
-            0x7F, 0x01, 0x06, 0x44, 0x06, 0x01, 0x21, 0x00, 0x02, 0x00, 0x00
-        ]
-    );
 }

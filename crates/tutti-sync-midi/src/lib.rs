@@ -158,8 +158,7 @@
 //!
 //! **For MIDI Time Code you have taken out of its packets**, use an [`MtcReader`].
 //!
-//! **For the buttons of a controller** that uses MIDI Machine Control, use an [`MmcReader`]. To
-//! send such commands to the device you follow, use [`mmc_commands`].
+//! **For the buttons of a controller** that uses MIDI Machine Control, use an [`MmcReader`].
 //!
 //! # Platform support
 //!
@@ -190,7 +189,7 @@ pub use tutti_universal_sysex;
 pub use clock::{ClockCounts, ClockEvents, ClockReader};
 pub use config::{FollowConfig, FollowSource, MachineControl};
 pub use device::{CommandRoute, DeviceFollower, FollowerLosses, Outgoing, Polled, RenderPosition};
-pub use mmc::{MmcReader, MmcRequest, MmcRequests, mmc_commands};
+pub use mmc::{MmcReader, MmcRequest, MmcRequests};
 pub use mtc::{MtcEvents, MtcReader};
 pub use packet::{PacketEvents, PacketReader};
 pub use presets::{MIDI_CLOCK_FOLLOW, MIDI_CLOCK_TICKS, TIME_CODE_FOLLOW};

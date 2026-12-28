@@ -1,12 +1,10 @@
 use tutti_machine_control::{Config, ControlledDevice, Motion, Output, RecordCommand};
-use tutti_sync::tutti_timeline::Transport;
 use tutti_sync::tutti_units::{Losses, Seconds};
-use tutti_sync::{Ask, Follower};
 use tutti_ump::Instant;
 use tutti_universal_sysex::DeviceId;
 use tutti_universal_sysex::Read;
-use tutti_universal_sysex::machine_control::{Command, Locate, Sequence, Speed};
-use tutti_universal_sysex::mtc::{Labels, Moment, Rate};
+use tutti_universal_sysex::machine_control::Speed;
+use tutti_universal_sysex::mtc::Labels;
 
 /// The reader keeps no time: the device is only given the one instant.
 const NOW: Instant = Instant::from_micros(0);
@@ -48,7 +46,8 @@ pub enum MmcRequest {
 /// acts on them as it sees fit. A message is for you if it is addressed to your *Device ID* (the
 /// number that tells devices apart), to all devices (`7F`), or to a group you have been put in.
 ///
-/// To send commands the other way, to the device you follow, use [`mmc_commands`].
+/// To send commands the other way, to the device you follow, use a
+/// [`DeviceFollower`](crate::DeviceFollower).
 ///
 /// # Examples
 ///
@@ -223,72 +222,4 @@ impl Drop for MmcRequests<'_> {
     fn drop(&mut self) {
         while self.reader.next_request().is_some() {}
     }
-}
-
-/// Returns the Machine Control Command that says to the other device what a [`Follower`] asks of
-/// it.
-///
-/// The [`Ask`] comes from [`Reply::ask`](tutti_sync::Reply::ask). Address the result with
-/// [`Sequence::payload`](tutti_universal_sysex::machine_control::Sequence::payload).
-///
-/// `origin` is the time code at beat 0, and `rate` the frame rate to label times with.
-///
-/// # Examples
-///
-/// Beat 4 at 120 bpm is 2 seconds in, which is frame 50 at 25 frames a second:
-///
-/// ```
-/// use tutti_sync_midi::mmc_commands;
-/// use tutti_sync_midi::TIME_CODE_FOLLOW;
-/// use tutti_sync_midi::tutti_sync::{Ask, Follower};
-/// use tutti_sync_midi::tutti_sync::tutti_timeline::Transport;
-/// use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
-/// use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-/// use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Bpm, SampleRate, Samples};
-/// use tutti_sync_midi::tutti_universal_sysex::machine_control::{Command, Locate};
-/// use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
-///
-/// let map = TempoMap::constant(Bpm::new(120.0).unwrap());
-/// let transport = Transport::new(map, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-/// let follower = Follower::new(TIME_CODE_FOLLOW);
-/// let midnight = Labels { hours: 0, minutes: 0, seconds: 0, frames: 0 };
-///
-/// let ask = Ask::Locate(Beat::new(4.0));
-/// let commands = mmc_commands(ask, &follower, &transport, midnight, Rate::Fps25);
-/// let Some(Command::Locate(Locate::Target(target))) = commands.iter().next() else {
-///     panic!("a locate");
-/// };
-/// assert_eq!(target.label.time_code(), TimeCode::from_frame_count(50, Rate::Fps25));
-/// ```
-///
-/// # Specification
-///
-/// [`Ask::Play`] is DEFERRED PLAY, which RP-013 recommends where one play command is used, and
-/// [`Ask::Stop`] is STOP. [`Ask::Locate`] is LOCATE \[TARGET\] to the time code of the beat:
-/// `origin` plus the beat's time in your tempo map, as a label of `rate` with subframes.
-///
-/// That map is the follower's ([`app_tempo_map`](Follower::app_tempo_map)), not the one `transport`
-/// has, which while following runs at the source's speed.
-#[must_use]
-pub fn mmc_commands(
-    ask: Ask,
-    follower: &Follower,
-    transport: &Transport,
-    origin: Labels,
-    rate: Rate,
-) -> Sequence<Command> {
-    let command = match ask {
-        Ask::Play => Command::DeferredPlay,
-        Ask::Stop => Command::Stop,
-        Ask::Locate(beat) => {
-            let time = follower.app_tempo_map(transport).seconds_at(beat);
-            Command::Locate(Locate::Target(
-                Moment::from_seconds(time, origin, rate).position(),
-            ))
-        }
-    };
-    let mut commands = Sequence::new();
-    // One command of at most eight bytes fits an empty list.
-    let _ = commands.push(&command);
-    commands
 }

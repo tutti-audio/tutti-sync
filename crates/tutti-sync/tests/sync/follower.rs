@@ -585,9 +585,9 @@ fn play_and_seek_ask_the_source() {
 }
 
 /// The loop is off once the source owns the position, not before; the app's edits to tempo and
-/// loop are not heard, and come back with its maps.
+/// loop are not heard, and are kept as the app's.
 #[test]
-fn the_apps_tempo_and_loop_come_back_on_unfollow() {
+fn the_apps_tempo_and_loop_keep_the_edits_made_while_following() {
     let mut rig = Rig::looped(CLOCK, Some(region()));
     let idle = SourceEvent::Timing {
         at: rig.instant(),
@@ -626,31 +626,9 @@ fn the_apps_tempo_and_loop_come_back_on_unfollow() {
     let heard = ahead(rig.machine.transport().tempo_map());
     assert!((heard - 90.0).abs() <= 1.8 + 1e-9, "{heard}");
 
-    let commands = rig.follower.clone().unfollow();
-    rig.give(&commands);
-    rig.render();
-    let after = rig.machine.transport().at(Frame::new(rig.now));
-    assert_eq!(after.tempo_map().constant_tempo(), Some(bpm(77.0)));
-    assert_eq!(after.loop_region(), Some(edited));
-}
-
-/// Unfollowing while a start is pending: the restored map must not be undone by the tempo
-/// still queued for a later frame.
-#[test]
-fn unfollow_comes_after_what_is_already_queued() {
-    let mut rig = Rig::new(CLOCK);
-    let mut source = Source::new(0.0, 90.0);
-    rig.start(&mut source);
-    let commands = rig.follower.clone().unfollow();
-    rig.give(&commands);
-    for _ in 0..5 {
-        rig.render();
-    }
-    assert_eq!(
-        rig.machine.transport().tempo_map().constant_tempo(),
-        Some(bpm(120.0))
-    );
-    assert_eq!(rig.machine.late_commands(), 0);
+    let app = rig.follower.app().unwrap();
+    assert_eq!(app.tempo_map.constant_tempo(), Some(bpm(77.0)));
+    assert_eq!(app.loop_region, Some(edited));
 }
 
 /// While unlocked a tempo is sent at once, but never before the one ahead has taken effect:
@@ -767,7 +745,7 @@ fn queued_changes_count_before_the_machine_is_advanced_to_them() {
 }
 
 #[test]
-fn the_apps_queued_tempo_and_loop_are_what_is_given_back() {
+fn the_apps_queued_tempo_and_loop_are_what_is_kept() {
     let mut rig = Rig::new(CLOCK);
     let target = rig.target();
     let at = At::Frame(target);
@@ -791,15 +769,7 @@ fn the_apps_queued_tempo_and_loop_are_what_is_given_back() {
         Frame::ZERO,
         Samples::new(BLOCK as usize),
     );
-    let commands = rig.follower.clone().unfollow();
-    assert!(
-        matches!(
-            commands.as_slice(),
-            [
-                Command::Tempo { map: back, .. },
-                Command::Loop { region: looped, .. },
-            ] if *back == map && *looped == Some(region())
-        ),
-        "{commands:?}"
-    );
+    let app = rig.follower.app().unwrap();
+    assert_eq!(app.tempo_map, map);
+    assert_eq!(app.loop_region, Some(region()));
 }

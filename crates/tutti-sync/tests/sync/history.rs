@@ -188,8 +188,8 @@ fn a_time_code_moves_nothing_already_played() {
     assert!(rig.machine.transport().tempo_map().points().len() > 40);
 }
 
-/// A follower that was told the app's tempo and loop gives those back, not what the transport
-/// still had at its first look.
+/// A follower that was told the app's tempo and loop keeps those, not what the transport still
+/// had at its first look.
 #[test]
 fn the_app_is_what_the_follower_was_given() {
     let app = AppTransport {
@@ -202,14 +202,6 @@ fn the_app_is_what_the_follower_was_given() {
     rig.start(&mut source);
     rig.roll(&source, 100);
     assert_eq!(rig.follower.app(), Some(&app));
-    let commands = rig.follower.clone().unfollow();
-    rig.give(&commands);
-    for _ in 0..5 {
-        rig.render();
-    }
-    let transport = rig.machine.transport().at(Frame::new(rig.now));
-    assert_eq!(transport.tempo_map(), &app.tempo_map);
-    assert_eq!(transport.loop_region(), app.loop_region);
 }
 
 /// A follower rolling with a clock at 150 bpm for four seconds, with its beats noted.

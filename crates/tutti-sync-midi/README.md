@@ -43,6 +43,8 @@ fn main() {
 ```
 
 `PacketReader` does the same from the packets of an input, and follows one of its groups.
+`DeviceFollower` goes on from there: it takes the packets, drives the transport, gives your tempo
+and loop back at the end, and says what to send a device that is driven by Machine Control.
 `cargo doc --open -p tutti-sync-midi` shows every type and a whole app side. The crate is
 `no_std`. It opens no MIDI port: your program passes in each message.
 
