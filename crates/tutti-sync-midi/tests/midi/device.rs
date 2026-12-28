@@ -726,17 +726,34 @@ fn the_next_poll_is_due_within_10_ms_while_following() {
     assert!(!follower.receive(real_time(RealTime::Stop), at_ms(6)));
 }
 
+/// JSON has the names of the fields, and postcard only their values in order, so there a field
+/// that is left out makes the rest unreadable.
 #[cfg(feature = "serde")]
 #[test]
 fn a_configuration_is_saved_and_loaded() {
-    let plain = FollowConfig::midi_clock();
-    let saved = serde_json::to_string(&plain).unwrap();
-    assert!(!saved.contains("control"), "{saved}");
-    assert_eq!(serde_json::from_str::<FollowConfig>(&saved).unwrap(), plain);
-    let driven = controlled(FollowConfig::time_code(labels(1, 2, 3, 4)));
-    let saved = serde_json::to_string(&driven).unwrap();
+    let time_code = FollowConfig::time_code(labels(1, 2, 3, 4));
+    for config in [
+        FollowConfig::midi_clock(),
+        time_code.clone(),
+        controlled(FollowConfig::midi_clock()),
+        controlled(time_code),
+    ] {
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<FollowConfig>(&json).unwrap(), config);
+        let bytes = postcard::to_allocvec(&config).unwrap();
+        let read = postcard::from_bytes::<FollowConfig>(&bytes);
+        assert_eq!(read.as_ref(), Ok(&config), "{bytes:?}");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_configuration_saved_without_a_control_has_none() {
+    let config = FollowConfig::midi_clock();
+    let mut json = serde_json::to_value(&config).unwrap();
+    json.as_object_mut().unwrap().remove("control").unwrap();
     assert_eq!(
-        serde_json::from_str::<FollowConfig>(&saved).unwrap(),
-        driven
+        serde_json::from_value::<FollowConfig>(json).unwrap(),
+        config
     );
 }

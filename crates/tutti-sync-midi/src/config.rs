@@ -11,7 +11,7 @@ use crate::{MIDI_CLOCK_FOLLOW, TIME_CODE_FOLLOW};
 ///
 /// The port is not in it: you open it, and pass on what it sends.
 ///
-/// With the `serde` feature it can be saved. A `control` of `None` is left out of what is saved.
+/// With the `serde` feature it can be saved, in a binary format too.
 ///
 /// # Examples
 ///
@@ -40,10 +40,6 @@ pub struct FollowConfig {
     ///
     /// The messages come from [`DeviceFollower::outgoing`](crate::DeviceFollower::outgoing). You
     /// choose the port they are sent to, which need not be the one that is followed.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     pub control: Option<MachineControl>,
 }
 
