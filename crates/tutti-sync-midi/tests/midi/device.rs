@@ -11,8 +11,8 @@ use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
 use tutti_sync_midi::tutti_sync::tutti_timeline::{
     At, Command, LoopRegion, Machine, PlayState, Position, StopMode, Transport,
 };
-use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
-use tutti_sync_midi::tutti_sync::{Following, Heard};
+use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples, Seconds};
+use tutti_sync_midi::tutti_sync::{Following, Freewheel, Heard};
 use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
 use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
 use tutti_sync_midi::tutti_universal_sysex::universal::RealTime as UniversalRealTime;
@@ -1275,4 +1275,96 @@ fn a_seek_of_a_silent_device_moves_the_transport() {
     rig.run(&mut follower, 5);
     assert_eq!(rig.state(), PlayState::Playing);
     assert!((32.0..32.25).contains(&rig.beat()), "{}", rig.beat());
+}
+
+/// A time code device obeys a locate when it gets to it. Until it is heard to move or to stop, the
+/// transport stays with it.
+#[test]
+fn the_transport_stays_with_a_time_code_device_that_plays_on_after_a_locate() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(midnight()));
+    for n in 0..200 {
+        rig.send_at(n * 10_000, quarter_frame(n));
+    }
+    rig.run(&mut follower, 100);
+    rig.command(&mut follower, seek(32.0));
+    send_at(&mut follower, rig.now());
+    while rig.block < 200 {
+        rig.poll(&mut follower);
+        rig.render_block();
+        // At 120 bpm it is at beat 2 per second, which is a block's number over 50.
+        let device = rig.block as f64 / 50.0;
+        assert!(
+            (rig.beat() - device).abs() < 0.25,
+            "block {}: {} {device}",
+            rig.block,
+            rig.beat()
+        );
+        assert_eq!(rig.state(), PlayState::Playing);
+    }
+    // It falls silent without having stated its new place: the transport goes back to where it
+    // last stated to be, 1.99 s in, which is beat 3.98.
+    rig.run(&mut follower, 200);
+    assert_eq!(rig.state(), PlayState::Stopped);
+    assert!((3.75..4.25).contains(&rig.beat()), "{}", rig.beat());
+}
+
+/// A time code device is silent when the app seeks, and the transport rolls on without it. With a
+/// freewheel that ends, it goes back where the device last stated to be anyway, so it is not moved
+/// before. With one that does not, the seek is the one way to get there.
+#[test]
+fn a_seek_moves_a_freewheeling_transport_only_if_it_rolls_on_for_good() {
+    for (freewheel, moves) in [
+        (Freewheel::For(Seconds::new(1.0)), false),
+        (Freewheel::Unlimited, true),
+    ] {
+        let mut rig = Rig::new(120.0);
+        let mut config = controlled(midnight());
+        config.settings.freewheel = freewheel;
+        let mut follower = rig.follow(config);
+        for n in 0..100 {
+            rig.send_at(n * 10_000, quarter_frame(n));
+        }
+        rig.run(&mut follower, 130);
+        assert!(matches!(
+            follower.status().following,
+            Following::Freewheeling { .. }
+        ));
+        rig.command(&mut follower, seek(32.0));
+        send_at(&mut follower, rig.now());
+        rig.run(&mut follower, 10);
+        assert_eq!(rig.state(), PlayState::Playing);
+        // 140 blocks are beat 2.8, and 10 blocks after beat 32 are beat 32.2.
+        let stands = if moves { 32.2 } else { 2.8 };
+        assert!((rig.beat() - stands).abs() < 0.25, "{moves} {}", rig.beat());
+    }
+}
+
+/// The device answers the pointer with a Start, which is from the beginning.
+#[test]
+fn a_start_after_the_pointer_and_before_the_poll_plays_from_the_beginning() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.command(&mut follower, seek(32.0));
+    assert!(send_at(&mut follower, rig.now()));
+    rig.send_start(10, AT_100);
+    follower.receive(real_time(RealTime::Start), rig.now());
+    follower.receive(real_time(RealTime::TimingClock), rig.now());
+    rig.run(&mut follower, 5);
+    assert_eq!(rig.state(), PlayState::Playing);
+    assert!(rig.beat() < 0.25, "{}", rig.beat());
+}
+
+/// A new configuration is for another device: where the old one was sent does not move the
+/// transport, also if the app stops before the first poll.
+#[test]
+fn a_new_configuration_forgets_where_the_old_device_was_sent() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.command(&mut follower, seek(32.0));
+    send_at(&mut follower, rig.now());
+    rig.set_config(&mut follower);
+    rig.command(&mut follower, stop());
+    rig.run(&mut follower, 5);
+    assert_eq!(rig.beat(), 0.0);
 }

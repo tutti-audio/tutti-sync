@@ -11,7 +11,7 @@ use tutti_sync::tutti_timeline::{
     At, Command, CommandError, CommandId, LoopRegion, Machine, WaitingCommand,
 };
 use tutti_sync::tutti_units::{Beat, Frame, Losses, Samples};
-use tutti_sync::{AppTransport, Ask, Follower, Following, Heard, Intent, Status};
+use tutti_sync::{AppTransport, Ask, Follower, Following, Freewheel, Heard, Intent, Status};
 use tutti_ump::sysex7::{Packets, Payload};
 use tutti_ump::{Instant, Message, Ump};
 use tutti_universal_sysex::machine_control::{Command as Control, Locate, Sequence};
@@ -369,6 +369,9 @@ impl DeviceFollower {
         self.clear_outgoing();
         self.has_sent_stop = false;
         self.stated_rate = None;
+        // Both are about the old device.
+        self.moved_to = None;
+        self.pointer_limit = None;
         self.take_over(app, machine, position)
     }
 
@@ -444,8 +447,22 @@ impl DeviceFollower {
             if let Some(event) = lost {
                 follower.source(event);
             }
+            let moves = match follower.status().following {
+                // The engine moves the transport, or the device says where it stands.
+                Following::Armed => false,
+                // The transport stays with a device that plays. One that has started since it
+                // was sent there has said from where.
+                Following::Rolling => false,
+                // With a freewheel that ends, the transport goes back where the device last
+                // stated to be. One that does not end heeds no statement of a silent device.
+                Following::Freewheeling { .. } => {
+                    self.config.settings.freewheel == Freewheel::Unlimited
+                }
+                // The engine heeds no move of the device once the app has stopped it.
+                Following::Disarmed => true,
+            };
             if let Some(to) = self.moved_to.take()
-                && follower.status().following != Following::Armed
+                && moves
             {
                 let seek = Command::Seek {
                     to,
@@ -823,8 +840,15 @@ impl DeviceFollower {
     /// more. Returns whether a [`poll`](Self::poll) is due for it.
     ///
     /// A Song Position Pointer sets the position of who receives it, whether that says so or not.
-    /// So the transport goes there too, unless the following has ended. A device that then starts
-    /// with Start, not Continue, goes to the beginning, and the transport with it.
+    /// A device that then starts with Start, not Continue, goes to the beginning, and the
+    /// transport with it.
+    ///
+    /// While following, the transport goes where the device says, and a clock device that does
+    /// not play is taken to say the pointer. A time code device that falls silent without stating
+    /// its new place leaves the transport where it last stated to be. The transport goes where
+    /// the device was sent without a word from it after a stop of the app, which follows no
+    /// device, and while it rolls on for good without a silent one ([`Freewheel::Unlimited`]). It
+    /// stays with a device that plays.
     ///
     /// If a newer message has taken the place of `sent` meanwhile, the newer one stays due.
     ///

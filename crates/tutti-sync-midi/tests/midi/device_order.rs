@@ -4,8 +4,11 @@
 //! and what MIDI 1.0 says of a Song Position Pointer, which a device that plays ignores. It states
 //! what it does in MIDI Clock or time code. Its locate takes no time. A clock device may say back
 //! the pointer it was sent, or not. After each ask the app sends nothing, one message, or all, and
-//! hears of the device or not. At the end it sends all, and the transport of a clock device must
-//! stand or play where the device does.
+//! hears of the device or not. At the end it sends all, and the transport must play if the device
+//! does, at its place. Stopped, that of a clock device stands where the device does. That of a time
+//! code device stands where the device last stated to be, as a silent device states no new place, or
+//! where the app last sought. After a stop of the app it may also stand where that stop found it, or
+//! where the device had last stated to be by then, as the end of a freewheel goes back there.
 
 use tutti_sync_midi::tutti_midi1::system::{Common, Message as System, RealTime};
 use tutti_sync_midi::tutti_sync::tutti_timeline::PlayState;
@@ -45,7 +48,10 @@ struct Device {
     echoes: bool,
     echo: Option<Ump>,
     micros: u64,
+    /// The next quarter frame it states: at 120 bpm and 25 frames a second, 50 to a beat.
     quarter_frames: u64,
+    /// The one after the last it has stated.
+    stated: u64,
 }
 
 impl Device {
@@ -70,6 +76,7 @@ impl Device {
                 let time = minutes * 60.0 + seconds + (frames + hundredths / 100.0) / 25.0;
                 // At 120 bpm.
                 self.beat = time * 2.0;
+                self.quarter_frames = (time * 100.0).round() as u64;
                 self.plays = false;
             }
             other => panic!("command {other}"),
@@ -103,6 +110,7 @@ impl Device {
                         self.micros += 10_000;
                         follower.receive(quarter_frame(self.quarter_frames), at(self.micros));
                         self.quarter_frames += 1;
+                        self.stated = self.quarter_frames;
                     }
                 }
                 // It falls silent.
@@ -131,7 +139,8 @@ impl Device {
     }
 }
 
-fn check(is_clock: bool, echoes: bool, plays: bool, steps: &[(Ask, Then)]) {
+/// `places` says to check where the transport of a time code device ends too.
+fn check(is_clock: bool, echoes: bool, places: bool, plays: bool, steps: &[(Ask, Then)]) {
     let mut rig = Rig::new(120.0);
     let config = if is_clock {
         FollowConfig::midi_clock()
@@ -148,17 +157,23 @@ fn check(is_clock: bool, echoes: bool, plays: bool, steps: &[(Ask, Then)]) {
         echo: None,
         micros: 0,
         quarter_frames: 0,
+        stated: 0,
     };
     device.say(&mut follower, &mut rig);
     let (mut wants_play, mut beat) = (plays, 0.0);
+    // Where a stop of the app that no play has followed may have left the transport: where it was,
+    // and where the device had last stated to be.
+    let mut left_at = None;
     for (index, &(ask, then)) in steps.iter().enumerate() {
         match ask {
             Ask::Play => {
                 wants_play = true;
+                left_at = None;
                 rig.command(&mut follower, play());
             }
             Ask::Stop => {
                 wants_play = false;
+                left_at = Some([rig.beat(), device.stated as f64 / 50.0]);
                 rig.command(&mut follower, stop());
             }
             Ask::Seek => {
@@ -196,6 +211,10 @@ fn check(is_clock: bool, echoes: bool, plays: bool, steps: &[(Ask, Then)]) {
         device.beat,
     );
     if !is_clock {
+        if places {
+            let at_rest = left_at.into_iter().flatten().chain([beat]);
+            device.check_time_code(&mut follower, &mut rig, at_rest, case);
+        }
         return;
     }
     // Its clocks go on for a tenth of a second.
@@ -219,8 +238,43 @@ fn check(is_clock: bool, echoes: bool, plays: bool, steps: &[(Ask, Then)]) {
     );
 }
 
-fn check_all(is_clock: bool, echoes: bool, steps: &[(Ask, Then)]) {
-    for length in 1..=4u32 {
+impl Device {
+    /// The device states time for 1.5 s if it plays, and is silent if not.
+    fn check_time_code(
+        &mut self,
+        follower: &mut DeviceFollower,
+        rig: &mut Rig,
+        at_rest: impl Iterator<Item = f64>,
+        case: std::fmt::Arguments<'_>,
+    ) {
+        for _ in 0..150 {
+            if self.plays {
+                follower.receive(quarter_frame(self.quarter_frames), rig.now());
+                self.quarter_frames += 1;
+                self.stated = self.quarter_frames;
+            }
+            rig.poll(follower);
+            rig.render_block();
+        }
+        let at = rig.state() == PlayState::Playing;
+        let stated = self.stated as f64 / 50.0;
+        let is_there = (rig.beat() - stated).abs() < 0.5;
+        // Where it may rest, but for where the device last stated to be.
+        let is_at_rest =
+            !self.plays && at_rest.into_iter().any(|at| (rig.beat() - at).abs() < 0.25);
+        assert!(
+            at == self.plays && (is_there || is_at_rest),
+            "{case}: the transport plays {at} at beat {}, the device {} last stated beat {stated}",
+            rig.beat(),
+            self.plays,
+        );
+    }
+}
+
+fn check_all(is_clock: bool, echoes: bool, places: bool, steps: &[(Ask, Then)]) {
+    // Fewer where each takes the 1.5 s for a freewheel to end.
+    let longest = if places && !is_clock { 3 } else { 4 };
+    for length in 1..=longest {
         for number in 0..steps.len().pow(length) {
             let sequence: Vec<_> = (0..length)
                 .map(|place| steps[number / steps.len().pow(place) % steps.len()])
@@ -230,7 +284,7 @@ fn check_all(is_clock: bool, echoes: bool, steps: &[(Ask, Then)]) {
                 continue;
             }
             for plays in [true, false] {
-                check(is_clock, echoes, plays, &sequence);
+                check(is_clock, echoes, places, plays, &sequence);
             }
         }
     }
@@ -246,9 +300,14 @@ fn a_device_that_obeys_ends_as_the_app_asked_last() {
         .collect();
     // Each with a thread of its own, as there are many sequences.
     std::thread::scope(|scope| {
-        for (is_clock, echoes) in [(true, false), (true, true), (false, false)] {
+        for (is_clock, echoes, places) in [
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+            (false, false, true),
+        ] {
             let steps = &steps;
-            scope.spawn(move || check_all(is_clock, echoes, steps));
+            scope.spawn(move || check_all(is_clock, echoes, places, steps));
         }
     });
 }
