@@ -35,7 +35,7 @@ fn start(on: Group) -> Ump {
 }
 
 /// The packets that send `message` on `on`, to all devices.
-fn sysex(on: Group, message: Universal) -> Vec<Ump> {
+pub(crate) fn sysex(on: Group, message: Universal) -> Vec<Ump> {
     sysex_to(Recipient::AllCall, on, message)
 }
 

@@ -14,13 +14,15 @@ use tutti_sync_midi::tutti_sync::tutti_timeline::{
 use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 use tutti_sync_midi::tutti_sync::{Following, Heard};
 use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
-use tutti_sync_midi::tutti_universal_sysex::mtc::{Rate, TimeCode};
-use tutti_sync_midi::tutti_universal_sysex::{DeviceId, Recipient};
+use tutti_sync_midi::tutti_universal_sysex::mtc::{self, Rate, TimeCode};
+use tutti_sync_midi::tutti_universal_sysex::universal::RealTime as UniversalRealTime;
+use tutti_sync_midi::tutti_universal_sysex::{DeviceId, Recipient, Universal};
 use tutti_sync_midi::{
     CommandRoute, DeviceFollower, FollowConfig, MachineControl, Outgoing, Polled, RenderPosition,
 };
 
 use crate::mtc::labels;
+use crate::packet::sysex;
 
 pub(crate) const BLOCK: u64 = 480;
 
@@ -85,14 +87,14 @@ pub(crate) fn pointer(sixteenth: u16) -> Ump {
 }
 
 /// Quarter Frame `n` of time code that runs from midnight at 25 frames a second.
-fn quarter_frame(n: u64) -> Ump {
+pub(crate) fn quarter_frame(n: u64) -> Ump {
     let time = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps25);
     let piece = time.quarter_frames().frames()[(n % 8) as usize];
     system(System::Common(Common::QuarterFrame(piece)))
 }
 
 /// The bytes of the System Exclusive message in `packets`, without its start and end.
-fn payload(packets: &[Ump]) -> Vec<u8> {
+pub(crate) fn payload(packets: &[Ump]) -> Vec<u8> {
     packets
         .iter()
         .flat_map(|packet| {
@@ -299,9 +301,9 @@ impl Rig {
     }
 }
 
-fn controlled(mut config: FollowConfig) -> FollowConfig {
+pub(crate) fn controlled(mut config: FollowConfig) -> FollowConfig {
     let device = Recipient::Device(DeviceId::new(5).unwrap());
-    config.control = Some(MachineControl::new(device, Group::MIN));
+    config.control = Some(MachineControl::new(device, Group::MIN, Rate::Fps25));
     config
 }
 
@@ -310,14 +312,14 @@ fn midnight() -> FollowConfig {
 }
 
 /// The bytes of what is due, and marks it sent.
-fn sent(follower: &mut DeviceFollower) -> Option<Vec<u8>> {
+pub(crate) fn sent(follower: &mut DeviceFollower) -> Option<Vec<u8>> {
     let message: Outgoing = follower.outgoing()?;
     follower.mark_sent(&message);
     Some(payload(&message.packets))
 }
 
-const PLAY: [u8; 4] = [0x7F, 0x05, 0x06, 0x03];
-const STOP: [u8; 4] = [0x7F, 0x05, 0x06, 0x01];
+pub(crate) const PLAY: [u8; 4] = [0x7F, 0x05, 0x06, 0x03];
+pub(crate) const STOP: [u8; 4] = [0x7F, 0x05, 0x06, 0x01];
 
 /// A device at 100 bpm: the song starts at frame 2400, with its tempo. It is 0.117 beat in by
 /// then, so it is not moved.
@@ -427,30 +429,216 @@ fn a_closed_port_is_a_lost_device() {
     assert!(!follower.port_closed(rig.now()));
 }
 
-/// Seek 8 at 120 bpm is 4 s, so 01:00:04:00 at 25 frames a second.
+/// What a device `05` that is set to `rate` is located to, from `00:00:00:00`.
+fn located(rate: Rate, hour_and_rate: u8, rest: [u8; 4]) -> (DeviceFollower, Rig, Vec<u8>) {
+    let mut rig = Rig::new(120.0);
+    let mut config = controlled(midnight());
+    if let Some(control) = &mut config.control {
+        control.rate = rate;
+    }
+    let follower = rig.follow(config);
+    let mut bytes = vec![0x7F, 0x05, 0x06, 0x44, 0x06, 0x01, hour_and_rate];
+    bytes.extend(rest);
+    (follower, rig, bytes)
+}
+
+/// Beat 1200 at 120 bpm is 600 s: 17 982.018 drop frames, which is ten minutes and two
+/// hundredths of a frame, and 18 000 frames that drop none.
+const DROP: (u8, [u8; 4]) = (0x40, [0x0A, 0x00, 0x00, 0x02]);
+const NON_DROP: (u8, [u8; 4]) = (0x60, [0x0A, 0x00, 0x00, 0x00]);
+
 #[test]
-fn a_time_code_device_is_located_at_the_rate_it_stated() {
+fn a_locate_is_at_the_configured_rate_until_the_device_states_one() {
+    let (mut follower, mut rig, at_drop) = located(Rate::Fps30DropFrame, DROP.0, DROP.1);
+    rig.command(&mut follower, seek(1_200.0));
+    assert_eq!(sent(&mut follower).unwrap(), at_drop);
+    // A cycle of Quarter Frames states 30 frames that drop none.
+    for n in 0..16 {
+        let time = TimeCode::from_frame_count(2 * (n / 8), Rate::Fps30);
+        let piece = time.quarter_frames().frames()[(n % 8) as usize];
+        let message = System::Common(Common::QuarterFrame(piece));
+        follower.receive(system(message), at_ms(10 * n));
+    }
+    rig.command(&mut follower, seek(1_200.0));
+    let (_, _, at_non_drop) = located(Rate::Fps30, NON_DROP.0, NON_DROP.1);
+    assert_eq!(sent(&mut follower).unwrap(), at_non_drop);
+    // The closed port does not forget the rate.
+    follower.port_closed(at_ms(200));
+    rig.command(&mut follower, seek(1_200.0));
+    assert_eq!(sent(&mut follower).unwrap(), at_non_drop);
+    // Another configuration is another device.
+    let mut config = controlled(midnight());
+    if let Some(control) = &mut config.control {
+        control.rate = Rate::Fps30DropFrame;
+    }
+    let position = rig.position_now();
+    let _ = follower.set_config(config, &mut rig.machine, &position);
+    rig.command(&mut follower, seek(1_200.0));
+    assert_eq!(sent(&mut follower).unwrap(), at_drop);
+}
+
+/// A device that stands sends no Quarter Frames. A Full Message states its rate.
+#[test]
+fn a_full_message_states_the_rate() {
+    let (mut follower, mut rig, at_non_drop) =
+        located(Rate::Fps30DropFrame, NON_DROP.0, NON_DROP.1);
+    let time = TimeCode::new(Rate::Fps30, labels(0, 0, 5, 0)).unwrap();
+    let message = Universal::RealTime(UniversalRealTime::MidiTimeCode(mtc::Message::FullMessage(
+        time,
+    )));
+    for packet in sysex(Group::MIN, message) {
+        follower.receive(packet, at_ms(0));
+    }
+    rig.command(&mut follower, seek(1_200.0));
+    assert_eq!(sent(&mut follower).unwrap(), at_non_drop);
+}
+
+/// Seek 4 at 120 bpm is 2 s, so 01:00:02:00 at 25 frames a second. The play waits its turn.
+#[test]
+fn a_locate_goes_before_the_play_asked_after_it() {
     let mut rig = Rig::new(120.0);
     let config = controlled(FollowConfig::time_code(labels(1, 0, 0, 0)));
     let mut follower = rig.follow(config);
-    assert_eq!(
-        rig.command(&mut follower, seek(8.0)),
-        CommandRoute::LeftToDevice
-    );
-    // No rate is known yet.
+    rig.command(&mut follower, seek(4.0));
+    rig.command(&mut follower, play());
+    let locate = [
+        0x7F, 0x05, 0x06, 0x44, 0x06, 0x01, 0x21, 0x00, 0x02, 0x00, 0x00,
+    ];
+    let first = follower.outgoing().unwrap();
+    assert_eq!(payload(&first.packets), locate);
+    assert_eq!(first.packets.len(), 2);
+    // It is refused, and nothing overtakes it.
+    assert_eq!(follower.outgoing(), Some(first.clone()));
+    follower.mark_sent(&first);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
     assert_eq!(follower.outgoing(), None);
+}
+
+/// A locate leaves a time code device paused, so it is told to play again.
+#[test]
+fn a_seek_of_a_time_code_device_that_plays_is_a_locate_and_a_play() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(midnight()));
+    for n in 0..300 {
+        rig.send_at(n * 10_000, quarter_frame(n));
+    }
+    rig.run(&mut follower, 100);
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    assert_eq!(follower.outgoing(), None);
+    // After a stop of the app it is left standing.
+    rig.command(&mut follower, stop());
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(follower.outgoing(), None);
+}
+
+#[test]
+fn a_stop_seek_and_play_none_sent_end_in_what_was_asked_last() {
+    for (config, expected) in [(FollowConfig::midi_clock(), 3), (midnight(), 2)] {
+        let is_clock = expected == 3;
+        let mut rig = Rig::new(120.0);
+        let mut follower = rig.follow(controlled(config));
+        rig.command(&mut follower, stop());
+        rig.command(&mut follower, seek(4.0));
+        rig.command(&mut follower, play());
+        // A pointer needs the device stopped; a locate stops it by itself.
+        if is_clock {
+            assert_eq!(sent(&mut follower).unwrap(), STOP);
+            let message = follower.outgoing().unwrap();
+            assert_eq!(message.packets[..], [pointer(16)]);
+            follower.mark_sent(&message);
+        } else {
+            assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+        }
+        assert_eq!(sent(&mut follower).unwrap(), PLAY);
+        assert_eq!(follower.outgoing(), None);
+    }
+}
+
+/// The device starts while the locate is still due: it is paused by the locate, so the play
+/// behind it stays.
+#[test]
+fn a_start_of_the_device_keeps_a_play_behind_a_locate() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(midnight()));
+    rig.command(&mut follower, seek(8.0));
+    rig.command(&mut follower, play());
     for n in 0..16 {
         follower.receive(quarter_frame(n), at_ms(10 * n));
     }
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+}
+
+/// What the app asked of the device holds until the device does something of its own.
+#[test]
+fn a_seek_leaves_the_device_as_it_has_put_itself() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.command(&mut follower, stop());
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    // Its own panel.
+    rig.send_start(2, AT_100);
+    rig.run(&mut follower, 5);
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    follower.receive(real_time(RealTime::Stop), rig.now());
     let message = follower.outgoing().unwrap();
-    assert_eq!(message.packets.len(), 2);
-    assert_eq!(
-        payload(&message.packets),
-        [
-            0x7F, 0x05, 0x06, 0x44, 0x06, 0x01, 0x21, 0x00, 0x04, 0x00, 0x00
-        ]
-    );
-    assert_eq!(follower.losses().messages.dropped(), 0);
+    assert_eq!(message.packets[..], [pointer(32)]);
+    follower.mark_sent(&message);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+
+    // It plays, and is stopped at its own panel: the seek leaves it standing.
+    rig.command(&mut follower, play());
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    rig.send_clocks(2, AT_100);
+    follower.receive(real_time(RealTime::Continue), rig.now());
+    follower.receive(real_time(RealTime::TimingClock), rig.now());
+    follower.receive(real_time(RealTime::Stop), rig.now());
+    rig.command(&mut follower, seek(4.0));
+    let message = follower.outgoing().unwrap();
+    assert_eq!(message.packets[..], [pointer(16)]);
+    follower.mark_sent(&message);
+    assert_eq!(follower.outgoing(), None);
+}
+
+/// A play that was never sent does not start the device at a later seek.
+#[test]
+fn what_is_cleared_is_counted_and_forgotten() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.command(&mut follower, seek(8.0));
+    rig.command(&mut follower, play());
+    follower.clear_outgoing();
+    assert_eq!(follower.outgoing(), None);
+    // The pointer and the play: the device stands, so no stop goes before them.
+    assert_eq!(follower.losses().messages.refused, 2);
+    rig.command(&mut follower, seek(4.0));
+    let message = follower.outgoing().unwrap();
+    assert_eq!(message.packets[..], [pointer(16)]);
+    follower.mark_sent(&message);
+    assert_eq!(follower.outgoing(), None);
+}
+
+/// What is due can still be sent after the end, so the device is still heard.
+#[test]
+fn a_pointer_that_waits_at_the_end_is_sent_once_the_device_stops() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.send_start(40, AT_100);
+    rig.run(&mut follower, 10);
+    rig.command(&mut follower, stop());
+    rig.command(&mut follower, seek(8.0));
+    rig.end(&mut follower);
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    assert_eq!(follower.outgoing(), None);
+    assert!(!follower.receive(real_time(RealTime::Stop), rig.now()));
+    assert_eq!(follower.outgoing().unwrap().packets[..], [pointer(32)]);
+    follower.clear_outgoing();
+    assert_eq!(follower.losses().messages.refused, 1);
 }
 
 /// A clock source has no time code: beat 8 is sixteenth 32.
@@ -481,22 +669,21 @@ fn a_clock_device_is_located_with_a_song_position_pointer() {
 }
 
 #[test]
-fn a_pointer_is_not_sent_to_a_device_that_plays() {
+fn a_seek_of_a_clock_device_that_plays_stops_it_first() {
     let mut rig = Rig::new(120.0);
     let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
     rig.send_start(40, AT_100);
     rig.run(&mut follower, 10);
     rig.command(&mut follower, seek(8.0));
-    assert_eq!(follower.outgoing(), None);
-    assert_eq!(follower.losses().messages.refused, 1);
-    // After a stop of the app the device is about to stop: the pointer waits for that.
-    rig.command(&mut follower, stop());
-    rig.command(&mut follower, seek(8.0));
     assert_eq!(sent(&mut follower).unwrap(), STOP);
+    // The pointer waits until the device has stopped, and the play behind it.
     assert_eq!(follower.outgoing(), None);
     follower.receive(real_time(RealTime::Stop), rig.now());
-    assert_eq!(follower.outgoing().unwrap().packets[..], [pointer(32)]);
-    assert_eq!(follower.losses().messages.refused, 1);
+    let message = follower.outgoing().unwrap();
+    assert_eq!(message.packets[..], [pointer(32)]);
+    follower.mark_sent(&message);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    assert_eq!(follower.losses().messages.dropped(), 0);
 }
 
 /// The device plays 1 % fast, so the published map does too. What comes back is the app's own.
@@ -756,4 +943,72 @@ fn a_configuration_saved_without_a_control_has_none() {
         serde_json::from_value::<FollowConfig>(json).unwrap(),
         config
     );
+}
+
+/// A stop that was lost on the way is sent again with the pointer, which needs the device stopped.
+#[test]
+fn a_seek_sends_a_stop_again_to_a_device_that_plays_on() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    rig.send_start(40, AT_100);
+    rig.run(&mut follower, 10);
+    rig.command(&mut follower, stop());
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    assert_eq!(follower.outgoing(), None);
+}
+
+/// A stop that is still due says more than what the device has done since it was asked.
+#[test]
+fn a_stop_that_is_due_holds_through_a_start_of_the_device() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(midnight()));
+    rig.command(&mut follower, stop());
+    for n in 0..16 {
+        follower.receive(quarter_frame(n), at_ms(10 * n));
+    }
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(follower.outgoing(), None);
+}
+
+/// A time code device that stands falls silent, so it is heard at a poll.
+fn playing_time_code(rig: &mut Rig) -> DeviceFollower {
+    let mut follower = rig.follow(controlled(midnight()));
+    for n in 0..40 {
+        rig.send_at(n * 10_000, quarter_frame(n));
+    }
+    rig.run(&mut follower, 40);
+    follower
+}
+
+/// The device is silent while it locates. That is not a stop of its own.
+#[test]
+fn a_seek_while_the_device_locates_still_plays() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = playing_time_code(&mut rig);
+    rig.command(&mut follower, play());
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    rig.run_to(&mut follower, 100);
+    rig.command(&mut follower, seek(4.0));
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+}
+
+/// The device is stopped at its own panel after the app's play: a seek leaves it standing.
+#[test]
+fn a_seek_leaves_a_device_that_has_stopped_by_itself_standing() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = playing_time_code(&mut rig);
+    rig.command(&mut follower, play());
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+    rig.run_to(&mut follower, 100);
+    rig.command(&mut follower, seek(4.0));
+    assert_eq!(sent(&mut follower).unwrap()[3], 0x44);
+    assert_eq!(follower.outgoing(), None);
 }

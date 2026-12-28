@@ -1,11 +1,10 @@
 //! What a `DeviceFollower` asks of its device, as Machine Control. The bytes are RP-013's: the
 //! command codes of its examples, and the Standard Time Code of p. 7.
 
-use tutti_sync_midi::tutti_midi1::system::{Common, Message as System};
 use tutti_sync_midi::tutti_sync::tutti_timeline::{At, Command, StopMode};
 use tutti_sync_midi::tutti_sync::tutti_units::{Beat, Seconds};
-use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump, sysex7};
-use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate, TimeCode};
+use tutti_sync_midi::tutti_ump::{Group, Message, sysex7};
+use tutti_sync_midi::tutti_universal_sysex::mtc::{Labels, Rate};
 use tutti_sync_midi::tutti_universal_sysex::{DeviceId, read};
 use tutti_sync_midi::{FollowConfig, MachineControl, MmcReader, MmcRequest};
 
@@ -20,28 +19,14 @@ fn framed(payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// What a device `01` that follows from `origin`, at `rate`, is sent for `command` of an app at
-/// 120 bpm: beat `n` is `n / 2` seconds in.
+/// What a device `01`, set to `rate`, is sent for `command` of an app at 120 bpm that follows
+/// from `origin`: beat `n` is `n / 2` seconds in.
 fn sent(command: Command, origin: Labels, rate: Rate) -> Vec<u8> {
     let mut rig = Rig::new(120.0);
     let mut config = FollowConfig::time_code(origin);
     let device = DeviceId::new(1).unwrap().into();
-    config.control = Some(MachineControl::new(device, Group::MIN));
+    config.control = Some(MachineControl::new(device, Group::MIN, rate));
     let mut follower = rig.follow(config);
-    // A locate is in the device's rate, so it must have stated one. A play is asked only of a
-    // device that does not roll.
-    let quarter_frames = if matches!(command, Command::Seek { .. }) {
-        16
-    } else {
-        0
-    };
-    for n in 0..quarter_frames {
-        let time = TimeCode::from_frame_count(90_000 + 2 * (n / 8), rate);
-        let piece = time.quarter_frames().frames()[(n % 8) as usize];
-        let message = System::Common(Common::QuarterFrame(piece));
-        let packet = Ump::from(Message::System(Group::MIN, message));
-        follower.receive(packet, Instant::from_micros(n * 10_000));
-    }
     rig.command(&mut follower, command);
     let message = follower.outgoing().unwrap();
     let mut bytes = Vec::new();
@@ -80,8 +65,7 @@ fn play_is_deferred_play_and_stop_is_stop() {
     );
 }
 
-/// The time code is the origin plus the beat's time, at the rate the device stated, with
-/// subframes.
+/// The time code is the origin plus the beat's time, at the device's rate, with subframes.
 #[test]
 fn a_locate_states_the_time_code_of_the_beat() {
     let target = |time: [u8; 5]| {

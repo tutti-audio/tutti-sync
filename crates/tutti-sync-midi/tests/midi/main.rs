@@ -5,6 +5,7 @@ mod random;
 
 mod device;
 mod device_give_back;
+mod device_order;
 mod leader;
 mod mmc;
 mod mmc_leader;

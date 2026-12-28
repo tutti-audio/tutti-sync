@@ -359,12 +359,15 @@ impl PacketReader {
         self.group
     }
 
-    /// The time code the chosen group was last known to be in: none for MIDI Clock.
+    /// The time code the chosen group was last known to be in: none for MIDI Clock. While no
+    /// group is chosen it is that of a Full Message, which chooses none.
     pub(crate) fn time_code_read(&self) -> Option<TimeCode> {
-        let index = usize::from(self.group?.get());
-        match &self.sources {
-            SourceReaders::Clock(_) => None,
-            SourceReaders::TimeCode { readers, .. } => readers[index].time_code(),
+        let SourceReaders::TimeCode { readers, .. } = &self.sources else {
+            return None;
+        };
+        match self.group {
+            Some(group) => readers[usize::from(group.get())].time_code(),
+            None => readers.iter().find_map(MtcReader::time_code),
         }
     }
 
