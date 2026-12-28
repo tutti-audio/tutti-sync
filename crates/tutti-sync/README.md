@@ -48,7 +48,8 @@ fn main() {
 ```
 
 `cargo doc --open -p tutti-sync` shows every type, with an example of keeping a transport with a
-source. The crate is `no_std`. The `serde` feature saves the follower's settings.
+source. The crate is `no_std`. The `serde` feature saves the follower's settings and the app's
+tempo map and loop.
 
 ## License
 

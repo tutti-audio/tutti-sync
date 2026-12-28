@@ -15,8 +15,9 @@ categories = ["multimedia::audio", "no-std"]
 workspace = true
 
 [features]
-# `Serialize` and `Deserialize` of `FollowSettings` and `Freewheel`. It enables no `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# `Serialize` and `Deserialize` of `FollowSettings`, `Freewheel` and `AppTransport`. It enables no
+# `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-timeline/serde"]
 
 [dependencies]
 tutti-units = { workspace = true }

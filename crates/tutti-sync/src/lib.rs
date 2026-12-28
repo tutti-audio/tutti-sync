@@ -68,8 +68,9 @@
 //!
 //! # Crate features
 //!
-//! * `serde` (off by default): `Serialize` and `Deserialize` of [`FollowSettings`] and
-//!   [`Freewheel`], the settings an app saves. It enables no `std`.
+//! * `serde` (off by default): `Serialize` and `Deserialize` of [`FollowSettings`],
+//!   [`Freewheel`] and [`AppTransport`], what an app saves. It turns on the `serde` feature of
+//!   [`tutti_timeline`] and enables no `std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

@@ -194,6 +194,9 @@ pub struct Status {
 /// Give it with [`Follower::with_app`] when the transport may not have them yet, and read it with
 /// [`Follower::app`].
 ///
+/// With the `serde` feature it can be saved. Reading refuses a tempo map or a loop that its
+/// constructor refuses.
+///
 /// # Examples
 ///
 /// ```
@@ -209,6 +212,7 @@ pub struct Status {
 /// assert_eq!(follower.app(), Some(&app));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AppTransport {
     /// The tempo map: the tempo at each beat of the song.
     pub tempo_map: TempoMap,

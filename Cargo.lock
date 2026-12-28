@@ -816,6 +816,7 @@ version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=904b8f5c8c208befd5711492754c29d9c914fc47#904b8f5c8c208befd5711492754c29d9c914fc47"
 dependencies = [
  "libm",
+ "serde",
  "thiserror",
  "tutti-units",
 ]
@@ -828,6 +829,7 @@ dependencies = [
  "arrayvec",
  "bytemuck",
  "libm",
+ "serde",
  "thiserror",
  "tutti-music",
  "tutti-tempo",
