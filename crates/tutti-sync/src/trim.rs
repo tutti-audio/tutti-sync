@@ -19,10 +19,6 @@ pub(crate) struct Trim {
 }
 
 impl Trim {
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     /// The fraction to raise the tempo by for the `error`, `elapsed` seconds after the last
     /// call. The source ahead of the transport is positive.
     ///

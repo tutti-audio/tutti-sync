@@ -1,8 +1,7 @@
 use crate::event::{Position, Reading, SourceEvent};
 use crate::history::{Past, is_near};
 use crate::source::{Motion, Pace, Place, Source};
-use crate::state::{Halt, Joins, State};
-use crate::trim::Trim;
+use crate::state::{Correction, Halt, Joins, State};
 use arrayvec::ArrayVec;
 use core::time::Duration;
 use tutti_midi1::Instant;
@@ -428,12 +427,8 @@ pub struct Follower {
     paced: bool,
     /// Whether the source has owned the position, which turns the loop off.
     took_position: bool,
-    trim: Trim,
     /// The frame of the last correction.
     corrected: Option<Frame>,
-    /// Since when the error has been past the slip limit.
-    over: Option<Instant>,
-    error: Option<f64>,
     slips: u64,
 }
 
@@ -454,10 +449,7 @@ impl Follower {
             past: Past::default(),
             paced: false,
             took_position: false,
-            trim: Trim::default(),
             corrected: None,
-            over: None,
-            error: None,
             slips: 0,
         }
     }
@@ -669,15 +661,23 @@ impl Follower {
         };
 
         match self.state {
-            State::Rolling { goal, remapped } => {
+            State::Rolling {
+                goal,
+                remapped,
+                mut correction,
+            } => {
+                match goal.or(self.source.last.filter(|_| remapped)) {
+                    Some(from) => {
+                        let moving = rolls || moving_now;
+                        self.start_from(from, moving, &mut correction, &block, &mut moves);
+                    }
+                    None => self.keep_up(&mut correction, &block, &mut moves),
+                }
                 self.state = State::Rolling {
                     goal: None,
                     remapped: false,
+                    correction,
                 };
-                match goal.or(self.source.last.filter(|_| remapped)) {
-                    Some(from) => self.start_from(from, rolls || moving_now, &block, &mut moves),
-                    None => self.keep_up(&block, &mut moves),
-                }
                 if !moves.position.is_empty() {
                     moves.tempo = self.source.tempo_map(map, 0.0, true);
                 }
@@ -698,7 +698,14 @@ impl Follower {
     }
 
     /// Rolls from `from`, where a Start or a new tempo map says to be.
-    fn start_from(&mut self, from: Position, moving: bool, block: &Block<'_>, moves: &mut Moves) {
+    fn start_from(
+        &mut self,
+        from: Position,
+        moving: bool,
+        correction: &mut Correction,
+        block: &Block<'_>,
+        moves: &mut Moves,
+    ) {
         let Some(source) = block.source_beat else {
             return;
         };
@@ -718,12 +725,13 @@ impl Follower {
             moves.position.push(block.play());
         }
         moves.will_roll = true;
-        self.restart(block.target);
+        *correction = Correction::default();
+        self.corrected = Some(block.target);
     }
 
     /// Rolls on with the source: joins it with a stopped transport, and otherwise corrects the
     /// difference.
-    fn keep_up(&mut self, block: &Block<'_>, moves: &mut Moves) {
+    fn keep_up(&mut self, correction: &mut Correction, block: &Block<'_>, moves: &mut Moves) {
         if block.pending {
             return;
         }
@@ -732,7 +740,8 @@ impl Follower {
                 moves.position.push(block.seek(to));
                 moves.position.push(block.play());
                 moves.will_roll = true;
-                self.restart(block.target);
+                *correction = Correction::default();
+                self.corrected = Some(block.target);
             }
             return;
         }
@@ -745,20 +754,21 @@ impl Follower {
         }) else {
             return;
         };
-        self.error = Some(error);
+        correction.error = Some(error);
         if ahead.abs() > SLIP_BEATS && self.source.motion.is_known() {
-            let since = *self.over.get_or_insert(block.heard);
+            let since = *correction.over.get_or_insert(block.heard);
             if seconds_between(since, block.heard) >= SLIP_SECONDS {
                 moves.position.push(block.seek(source));
                 self.slips = self.slips.saturating_add(1);
-                self.restart(block.target);
+                *correction = Correction::default();
+                self.corrected = Some(block.target);
             }
         } else {
-            self.over = None;
+            correction.over = None;
         }
         let elapsed = block.elapsed(self.corrected);
         if moves.position.is_empty() && self.is_due(elapsed, block.rate) {
-            let raise = self.trim.update(error, elapsed.min(INTERVAL));
+            let raise = correction.trim.update(error, elapsed.min(INTERVAL));
             moves.tempo = self.source.tempo_map(block.map, raise, true);
             self.corrected = Some(block.target);
         }
@@ -776,11 +786,10 @@ impl Follower {
                 .relocates(block.transport.locate_id(), block.pending)
         {
             moves.position.push(block.seek(source));
-            self.restart(block.target);
+            self.corrected = Some(block.target);
         }
         if fresh || !block.pending {
             moves.tempo = self.source.tempo_map(block.map, 0.0, true);
-            self.trim.reset();
         }
     }
 
@@ -792,7 +801,7 @@ impl Follower {
                 mode: StopMode::Pause,
             });
             moves.will_roll = false;
-            self.restart(block.target);
+            self.corrected = Some(block.target);
         }
         let to = halt.to.map(|to| to.beat(block.map));
         if let Some(beat) = to
@@ -966,9 +975,6 @@ impl Follower {
             }
             Intent::Stop => {
                 self.state.app_stops(rolls);
-                self.over = None;
-                self.error = None;
-                self.trim.reset();
                 if rolls {
                     // At once: a stop cancels a start that is still pending.
                     reply.commands.push(Command::Stop {
@@ -1087,9 +1093,13 @@ impl Follower {
     /// ```
     #[must_use]
     pub fn status(&self) -> Status {
+        let mut error = None;
         let following = match self.state {
             State::Armed { .. } => Following::Armed,
-            State::Rolling { .. } => Following::Rolling,
+            State::Rolling { correction, .. } => {
+                error = correction.error.map(Seconds::new);
+                Following::Rolling
+            }
             State::Freewheeling { since, .. } => Following::Freewheeling { since },
             State::Disarmed { .. } => Following::Disarmed,
         };
@@ -1099,10 +1109,7 @@ impl Follower {
         };
         Status {
             following,
-            error: self
-                .error
-                .filter(|_| following == Following::Rolling)
-                .map(Seconds::new),
+            error,
             tempo,
             speed,
             slips: self.slips,
@@ -1131,14 +1138,6 @@ impl Follower {
             tempo_map: transport.tempo_map().clone(),
             loop_region: transport.loop_region(),
         })
-    }
-
-    /// Starts the correction anew from a move on `frame`.
-    fn restart(&mut self, frame: Frame) {
-        self.trim.reset();
-        self.over = None;
-        self.error = None;
-        self.corrected = Some(frame);
     }
 }
 

@@ -1022,3 +1022,21 @@ fn a_command_taken_back_is_given_again_by_the_next_step() {
     };
     assert_eq!(step_saying(&mut rig, waiting).as_slice(), [again]);
 }
+
+/// The error is of a comparison made while rolling. After a loss there is none until the
+/// next one.
+#[test]
+fn a_source_that_returns_shows_no_error_from_before_the_loss() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 120.0);
+    rig.start(&mut source);
+    rig.roll(&source, 4 * CORRECTION);
+    assert!(rig.follower.status().error.is_some());
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[lost]);
+    let reading = rig.reading(&source);
+    rig.follower.source(reading);
+    let status = rig.follower.status();
+    assert_eq!(status.following, Following::Rolling);
+    assert_eq!(status.error, None);
+}

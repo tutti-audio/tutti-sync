@@ -4,6 +4,7 @@
 //! latest commands have not taken effect.
 
 use crate::event::Position;
+use crate::trim::Trim;
 use tutti_midi1::Instant;
 use tutti_timeline::LocateId;
 
@@ -36,6 +37,17 @@ pub(crate) enum Relocation {
     Given { before: LocateId },
 }
 
+/// How a rolling transport is kept on the source. It begins anew each time the transport starts
+/// to roll with it, and at each move.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Correction {
+    pub(crate) trim: Trim,
+    /// Since when the error has been past the slip limit.
+    pub(crate) over: Option<Instant>,
+    /// The position error at the last comparison, in seconds.
+    pub(crate) error: Option<f64>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum State {
     /// The transport starts when the source does.
@@ -46,6 +58,7 @@ pub(crate) enum State {
     Rolling {
         goal: Option<Position>,
         remapped: bool,
+        correction: Correction,
     },
     /// The source went silent and the transport rolls on. The goal is the one that rolling
     /// had not acted on, for when the source returns.
@@ -77,9 +90,14 @@ impl State {
                 false
             }
             _ => {
+                let correction = match *self {
+                    Self::Rolling { correction, .. } => correction,
+                    _ => Correction::default(),
+                };
                 *self = Self::Rolling {
                     goal: Some(position),
                     remapped: false,
+                    correction,
                 };
                 true
             }
@@ -103,6 +121,7 @@ impl State {
                 *self = Self::Rolling {
                     goal,
                     remapped: matches!(relocation, Some(Relocation::Wanted)),
+                    correction: Correction::default(),
                 };
             }
             Self::Rolling { .. } => {}
@@ -166,7 +185,7 @@ impl State {
 
     /// The source, which rolled, was taken for lost at `since`.
     pub(crate) fn source_lost(&mut self, since: Instant) -> bool {
-        let &mut Self::Rolling { goal, remapped } = self else {
+        let &mut Self::Rolling { goal, remapped, .. } = self else {
             return false;
         };
         *self = Self::Freewheeling {
@@ -197,6 +216,7 @@ impl State {
             *self = Self::Rolling {
                 goal: None,
                 remapped: false,
+                correction: Correction::default(),
             };
         }
     }
