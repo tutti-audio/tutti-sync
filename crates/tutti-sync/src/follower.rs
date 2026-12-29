@@ -328,6 +328,10 @@ struct Moves {
 /// start it again, as many sources send them while stopped. A Start or a Continue does, or a
 /// reading of a source that states a time.
 ///
+/// When the source is heard again before that, the transport rolls on where it is until a reading
+/// is locked, and only then is it moved to the source. A Start or a Stop says what the source does,
+/// and is followed at once.
+///
 /// A Stop lost in a silence shorter than the freewheel is not seen.
 ///
 /// # Sources that state a time
@@ -463,7 +467,11 @@ impl Follower {
         let news = match event {
             SourceEvent::Start { at, position } => {
                 self.source.states(position);
-                self.source.motion = Motion::Rolling { read: at, position };
+                self.source.motion = Motion::Rolling {
+                    read: at,
+                    position,
+                    place: Place::Known,
+                };
                 self.state.source_starts(position)
             }
             SourceEvent::Timing {
@@ -523,11 +531,8 @@ impl Follower {
         self.source.locked = locked;
         if let Some(position) = position {
             self.source.states(position);
-            self.source.motion = Motion::Rolling { read: at, position };
+            self.source.motion.read(at, position, locked);
             self.state.source_reads(self.source.is_timed());
-        }
-        if locked {
-            self.source.place = Place::Known;
         }
     }
 
@@ -739,7 +744,7 @@ impl Follower {
             return;
         };
         self.error = Some(error);
-        if ahead.abs() > SLIP_BEATS && self.source.place == Place::Known {
+        if ahead.abs() > SLIP_BEATS && self.source.motion.is_known() {
             let since = *self.over.get_or_insert(block.heard);
             if seconds_between(since, block.heard) >= SLIP_SECONDS {
                 moves.position.push(block.seek(source));

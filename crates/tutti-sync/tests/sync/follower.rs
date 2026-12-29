@@ -907,42 +907,50 @@ fn a_start_not_acted_on_is_over_with_the_freewheel() {
     assert!((to.unwrap() - 2.08).abs() < 1e-9, "{commands:?}");
 }
 
-/// A source that was lost, then stopped and started again, is not moved to until a reading of it
-/// is locked, though it is a beat off.
+/// A Stop or a Start after a loss says what the source does, so it is as any that started: a beat
+/// off, it is moved to once after half a second, though no reading is locked.
 #[test]
-fn a_stop_and_a_start_after_a_loss_still_wait_for_a_lock() {
-    let (mut rig, mut source) = rolling(120.0);
-    let lost = SourceEvent::Lost { at: rig.instant() };
-    rig.step(&[lost]);
-    let stop = SourceEvent::Stop {
-        at: rig.instant(),
-        position: Some(Position::Song(Beat::ZERO)),
-    };
-    rig.step(&[stop]);
-    for _ in 0..10 {
-        rig.step(&[]);
-    }
-    let unlocked = |rig: &Rig, source: &Source| {
-        let mut reading = rig.reading(source);
-        if let SourceEvent::Timing { locked, .. } = &mut reading {
-            *locked = false;
+fn a_source_that_starts_after_a_loss_is_moved_to_without_a_lock() {
+    for stops in [true, false] {
+        let (mut rig, mut source) = rolling(120.0);
+        let lost = SourceEvent::Lost { at: rig.instant() };
+        rig.step(&[lost]);
+        if stops {
+            let stop = SourceEvent::Stop {
+                at: rig.instant(),
+                position: Some(Position::Song(Beat::ZERO)),
+            };
+            rig.step(&[stop]);
         }
-        reading
-    };
-    source.shift = 0.0;
-    source.started = rig.time();
-    let start = SourceEvent::Start {
-        at: rig.instant(),
-        position: Position::Song(Beat::ZERO),
-    };
-    let reading = unlocked(&rig, &source);
-    rig.step(&[start, reading]);
-    source.shift += 1.0;
-    for _ in 0..100 {
+        for _ in 0..10 {
+            rig.step(&[]);
+        }
+        let unlocked = |rig: &Rig, source: &Source| {
+            let mut reading = rig.reading(source);
+            if let SourceEvent::Timing { locked, .. } = &mut reading {
+                *locked = false;
+            }
+            reading
+        };
+        source.shift = 0.0;
+        source.started = rig.time();
+        let start = SourceEvent::Start {
+            at: rig.instant(),
+            position: Position::Song(Beat::ZERO),
+        };
         let reading = unlocked(&rig, &source);
-        assert!(!seeks(&rig.step(&[reading])));
+        rig.step(&[start, reading]);
+        source.shift += 1.0;
+        let moves: Vec<usize> = (0..100)
+            .filter(|_| {
+                let reading = unlocked(&rig, &source);
+                seeks(&rig.step(&[reading]))
+            })
+            .collect();
+        assert_eq!(moves.len(), 1, "a stop: {stops}, moved at {moves:?}");
+        // A block is 10 ms.
+        assert!(moves[0] >= 49, "a stop: {stops}, moved at {moves:?}");
     }
-    assert!((0..100).any(|_| seeks(&rig.follow(&source))));
 }
 
 /// The seek is taken out of the queue before its frame. It does not wait, so the next step, a

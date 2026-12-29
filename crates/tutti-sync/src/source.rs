@@ -5,13 +5,12 @@ use tutti_midi1::Instant;
 use tutti_timeline::tutti_tempo::TempoMap;
 use tutti_units::{Beat, Bpm, PlaybackRate};
 
-/// Whether the source's position is moved to when the transport is too far off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Whether the position of a source that rolls is moved to when the transport is too far off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    #[default]
     Known,
-    /// It went silent while it rolled and has not been locked since: its position is not moved
-    /// to. A Stop and another Start do not change that.
+    /// It went silent as it rolled and is heard again, but no reading since was locked: its
+    /// position is not moved to. A Start or a Stop ends that, as it says what the source does.
     Finding,
 }
 
@@ -22,7 +21,11 @@ pub(crate) enum Motion {
     #[default]
     Stopped,
     /// It rolls: at `read` it was at `position`.
-    Rolling { read: Instant, position: Position },
+    Rolling {
+        read: Instant,
+        position: Position,
+        place: Place,
+    },
     /// It went silent while it rolled, after it was last read.
     Lost { read: Instant, position: Position },
 }
@@ -39,7 +42,6 @@ pub(crate) enum Pace {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Source {
     pub(crate) motion: Motion,
-    pub(crate) place: Place,
     /// The latest position it stated, rolling or not.
     pub(crate) last: Option<Position>,
     pub(crate) locked: bool,
@@ -50,7 +52,6 @@ impl Default for Source {
     fn default() -> Self {
         Self {
             motion: Motion::Stopped,
-            place: Place::Known,
             last: None,
             locked: false,
             pace: Pace::Song { tempo: None },
@@ -63,10 +64,36 @@ impl Motion {
     pub(crate) fn reading(self) -> Option<(Instant, Position)> {
         match self {
             Self::Stopped => None,
-            Self::Rolling { read, position } | Self::Lost { read, position } => {
+            Self::Rolling { read, position, .. } | Self::Lost { read, position } => {
                 Some((read, position))
             }
         }
+    }
+
+    /// It was read at `position`, so it rolls.
+    pub(crate) fn read(&mut self, read: Instant, position: Position, locked: bool) {
+        let place = match *self {
+            _ if locked => Place::Known,
+            Self::Stopped => Place::Known,
+            Self::Rolling { place, .. } => place,
+            Self::Lost { .. } => Place::Finding,
+        };
+        *self = Self::Rolling {
+            read,
+            position,
+            place,
+        };
+    }
+
+    /// Whether it rolls at a place that is moved to.
+    pub(crate) fn is_known(self) -> bool {
+        matches!(
+            self,
+            Self::Rolling {
+                place: Place::Known,
+                ..
+            }
+        )
     }
 
     pub(crate) fn is_rolling(self) -> bool {
@@ -92,7 +119,6 @@ impl Source {
             return false;
         };
         self.motion = Motion::Lost { read, position };
-        self.place = Place::Finding;
         true
     }
 
