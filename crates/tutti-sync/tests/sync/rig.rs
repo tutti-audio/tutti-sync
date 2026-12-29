@@ -4,7 +4,7 @@ use crate::common::at;
 use tutti_sync::tutti_midi1::Instant;
 use tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync::tutti_timeline::{Command, LoopRegion, Machine, PlayState, Transport};
+use tutti_sync::tutti_timeline::{Command, CommandId, LoopRegion, Machine, PlayState, Transport};
 use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 use tutti_sync::{Commands, FollowSettings, Follower, Heard, Position, Reading, SourceEvent};
 
@@ -61,6 +61,8 @@ pub(crate) struct Rig {
     pub(crate) follower: Follower,
     /// The first frame not yet rendered.
     pub(crate) now: u64,
+    /// The numbers of the follower's commands.
+    given: Vec<CommandId>,
 }
 
 impl Rig {
@@ -86,6 +88,7 @@ impl Rig {
             machine: Machine::new(transport),
             follower: Follower::new(settings),
             now: 0,
+            given: Vec::new(),
         }
     }
 
@@ -118,18 +121,39 @@ impl Rig {
             heard,
             now,
             Samples::new(BLOCK as usize),
+            self.waiting(),
         );
-        self.give(&commands);
+        self.give_own(&commands);
         self.render();
         commands
     }
 
+    /// The frame on which the last of the follower's commands that still wait takes effect.
+    pub(crate) fn waiting(&self) -> Option<Frame> {
+        self.given
+            .iter()
+            .filter_map(|&id| self.machine.command_frame(id))
+            .max()
+    }
+
     pub(crate) fn give(&mut self, commands: &[Command]) {
         for command in commands {
-            self.machine
-                .command(command.clone(), Frame::new(self.now + BLOCK))
-                .unwrap();
+            self.queue(command);
         }
+    }
+
+    /// Gives commands of the follower, which [`waiting`](Self::waiting) then counts.
+    pub(crate) fn give_own(&mut self, commands: &[Command]) {
+        self.given.retain(|&id| self.machine.is_waiting(id));
+        for command in commands {
+            let id = self.queue(command);
+            self.given.push(id);
+        }
+    }
+
+    fn queue(&mut self, command: &Command) -> CommandId {
+        let from = Frame::new(self.now + BLOCK);
+        self.machine.command(command.clone(), from).unwrap().id
     }
 
     pub(crate) fn render(&mut self) {

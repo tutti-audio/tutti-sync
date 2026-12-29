@@ -489,9 +489,12 @@ fn a_source_that_returns_is_not_moved_to_until_it_is_locked() {
 #[test]
 fn the_users_stop_disarms_until_play() {
     let (mut rig, mut source) = rolling(120.0);
-    let reply = rig
-        .follower
-        .intent(Intent::Stop, rig.machine.transport(), Frame::new(rig.now));
+    let reply = rig.follower.intent(
+        Intent::Stop,
+        rig.machine.transport(),
+        Frame::new(rig.now),
+        rig.waiting(),
+    );
     assert_eq!(reply.ask, Some(Ask::Stop));
     assert_eq!(
         reply.commands.as_slice(),
@@ -500,7 +503,7 @@ fn the_users_stop_disarms_until_play() {
             mode: StopMode::Pause
         }]
     );
-    rig.give(&reply.commands);
+    rig.give_own(&reply.commands);
     rig.roll(&source, 10);
     source.shift = 0.0;
     rig.start(&mut source);
@@ -508,9 +511,12 @@ fn the_users_stop_disarms_until_play() {
     assert!(!rig.playing());
     assert_eq!(rig.follower.status().following, Following::Disarmed);
 
-    let reply = rig
-        .follower
-        .intent(Intent::Play, rig.machine.transport(), Frame::new(rig.now));
+    let reply = rig.follower.intent(
+        Intent::Play,
+        rig.machine.transport(),
+        Frame::new(rig.now),
+        rig.waiting(),
+    );
     // The source rolls already: there is nothing to ask of it.
     assert_eq!(reply, Default::default());
     rig.roll(&source, 10);
@@ -526,7 +532,7 @@ fn the_users_stop_before_the_start_has_taken_effect_cancels_it() {
     let now = Frame::new(rig.now);
     let reply = rig
         .follower
-        .intent(Intent::Stop, rig.machine.transport(), now);
+        .intent(Intent::Stop, rig.machine.transport(), now, rig.waiting());
     // An app with no latency of its own: the stop takes effect a block before the start's frame.
     let stop = rig
         .machine
@@ -557,12 +563,15 @@ fn the_users_stop_on_the_starts_frame_leaves_nothing_rolling() {
     let mut source = Source::new(0.0, 120.0);
     let target = rig.target();
     rig.start(&mut source);
-    let reply = rig
-        .follower
-        .intent(Intent::Stop, rig.machine.transport(), Frame::new(rig.now));
+    let reply = rig.follower.intent(
+        Intent::Stop,
+        rig.machine.transport(),
+        Frame::new(rig.now),
+        rig.waiting(),
+    );
     // The first frame the app has not rendered, past its latency, is the start's own.
     assert_eq!(Frame::new(rig.now + BLOCK), target);
-    rig.give(&reply.commands);
+    rig.give_own(&reply.commands);
     let at_target = rig.machine.transport().at(target).position_at(target);
     assert_ne!(at_target.state, PlayState::Playing);
     rig.roll(&source, 10);
@@ -574,12 +583,14 @@ fn play_and_seek_ask_the_source() {
     let mut rig = Rig::new(CLOCK);
     let transport = rig.machine.transport().clone();
     let now = Frame::new(rig.now);
-    let play = rig.follower.intent(Intent::Play, &transport, now);
+    let play = rig
+        .follower
+        .intent(Intent::Play, &transport, now, rig.waiting());
     assert_eq!(play.ask, Some(Ask::Play));
     assert!(play.commands.is_empty());
     let seek = rig
         .follower
-        .intent(Intent::Seek(Beat::new(8.0)), &transport, now);
+        .intent(Intent::Seek(Beat::new(8.0)), &transport, now, rig.waiting());
     assert_eq!(seek.ask, Some(Ask::Locate(Beat::new(8.0))));
     assert!(seek.commands.is_empty());
 }
@@ -614,9 +625,12 @@ fn the_apps_tempo_and_loop_keep_the_edits_made_while_following() {
         Intent::Tempo(TempoMap::constant(bpm(77.0))),
         Intent::Loop(Some(edited)),
     ] {
-        let reply = rig
-            .follower
-            .intent(intent, rig.machine.transport(), Frame::new(rig.now));
+        let reply = rig.follower.intent(
+            intent,
+            rig.machine.transport(),
+            Frame::new(rig.now),
+            rig.waiting(),
+        );
         assert_eq!(reply, Default::default());
     }
     // A source that states beats is not moved by the app's tempo.
@@ -702,6 +716,8 @@ fn step_without_advance(rig: &mut Rig, source: &Source) -> Commands {
         heard,
         now,
         Samples::new(BLOCK as usize),
+        // Nothing is said to wait: the queued changes are read from the snapshot.
+        None,
     );
     rig.give(&commands);
     rig.now += BLOCK;
@@ -734,7 +750,7 @@ fn queued_changes_count_before_the_machine_is_advanced_to_them() {
     // And the user's stop finds it rolling.
     let reply = rig
         .follower
-        .intent(Intent::Stop, rig.machine.transport(), now);
+        .intent(Intent::Stop, rig.machine.transport(), now, None);
     assert_eq!(
         reply.commands.as_slice(),
         [Command::Stop {
@@ -768,8 +784,68 @@ fn the_apps_queued_tempo_and_loop_are_what_is_kept() {
         },
         Frame::ZERO,
         Samples::new(BLOCK as usize),
+        rig.waiting(),
     );
     let app = rig.follower.app().unwrap();
     assert_eq!(app.tempo_map, map);
     assert_eq!(app.loop_region, Some(region()));
+}
+
+/// Steps `rig`'s follower, which gives nothing to the machine itself, saying that the last of
+/// its commands that wait takes effect on `waiting`.
+fn step_saying(rig: &mut Rig, waiting: Option<Frame>) -> Commands {
+    let now = Frame::new(rig.now);
+    let heard = Heard {
+        frame: now,
+        at: at(rig.time() + OUTPUT),
+    };
+    let latency = Samples::new(BLOCK as usize);
+    rig.follower
+        .step(rig.machine.transport(), heard, now, latency, waiting)
+}
+
+/// A full queue refuses the seek. It does not wait, so the next step, a block on, gives it
+/// again, two blocks ahead of its own first frame.
+#[test]
+fn a_refused_command_is_given_again_by_the_next_step() {
+    let mut rig = Rig::new(CLOCK);
+    rig.follower.source(SourceEvent::Locate {
+        position: Position::Song(Beat::new(12.0)),
+    });
+    for block in 0..3 {
+        let seek = Command::Seek {
+            to: Beat::new(12.0),
+            at: At::Frame(Frame::new((block + 2) * BLOCK)),
+        };
+        assert_eq!(step_saying(&mut rig, None).as_slice(), [seek]);
+        rig.render();
+    }
+}
+
+/// The graph's latency grows, so the seek takes effect ten blocks in and not two. Until then it
+/// waits and is not given twice.
+#[test]
+fn a_command_moved_past_its_frame_is_not_given_twice() {
+    let mut rig = Rig::new(CLOCK);
+    rig.follower.source(SourceEvent::Locate {
+        position: Position::Song(Beat::new(12.0)),
+    });
+    let commands = step_saying(&mut rig, None);
+    let moved_to = Frame::new(10 * BLOCK);
+    let id = rig
+        .machine
+        .command(commands[0].clone(), moved_to)
+        .unwrap()
+        .id;
+    rig.render();
+    for _ in 1..10 {
+        let waiting = rig.machine.command_frame(id);
+        assert_eq!(waiting, Some(moved_to));
+        assert!(step_saying(&mut rig, waiting).is_empty());
+        rig.render();
+    }
+    rig.render();
+    assert_eq!(rig.machine.command_frame(id), None);
+    assert!(step_saying(&mut rig, None).is_empty());
+    assert_eq!(stopped_beat(&rig), 12.0);
 }

@@ -481,6 +481,7 @@ impl DeviceFollower {
                     heard,
                     position.next_block,
                     position.latency,
+                    waiting(&self.own, machine),
                 );
                 for command in commands {
                     // The follower asks again at a later step for what a full queue left out.
@@ -597,7 +598,8 @@ impl DeviceFollower {
         if let Some(follower) = &mut self.follower {
             // What it answers for the transport is the app's own command, queued above, and what
             // it would ask of the device is `ask`, whatever the device does already.
-            let _ = follower.intent(intent, machine.transport(), next_block);
+            let waiting = waiting(&self.own, machine);
+            let _ = follower.intent(intent, machine.transport(), next_block, waiting);
         }
         if let Some(ask) = ask {
             self.ask_device(ask);
@@ -1352,6 +1354,11 @@ impl DeviceFollower {
                 .collect(),
         )
     }
+}
+
+/// The frame on which the last of the commands `own` that still wait takes effect.
+fn waiting(own: &[CommandId], machine: &Machine) -> Option<Frame> {
+    own.iter().filter_map(|&id| machine.command_frame(id)).max()
 }
 
 fn reader(source: FollowSource) -> PacketReader {

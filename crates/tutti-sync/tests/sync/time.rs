@@ -231,8 +231,12 @@ fn a_new_tempo_map_moves_a_following_time_source() {
     tape.roll(&mut rig, 100);
     let new = map_of(&[(0.0, 90.0)]);
     let now = Frame::new(rig.now);
-    rig.follower
-        .intent(Intent::Tempo(new.clone()), rig.machine.transport(), now);
+    rig.follower.intent(
+        Intent::Tempo(new.clone()),
+        rig.machine.transport(),
+        now,
+        rig.waiting(),
+    );
     let commands = tape.follow(&mut rig);
     assert!(commands.iter().any(|c| matches!(c, Command::Seek { .. })));
     tape.roll(&mut rig, 3);
@@ -250,8 +254,12 @@ fn a_new_tempo_map_moves_a_freewheeling_transport() {
     rig.step(&[lost]);
     let new = map_of(&[(0.0, 90.0)]);
     let now = Frame::new(rig.now);
-    rig.follower
-        .intent(Intent::Tempo(new.clone()), rig.machine.transport(), now);
+    rig.follower.intent(
+        Intent::Tempo(new.clone()),
+        rig.machine.transport(),
+        now,
+        rig.waiting(),
+    );
     let commands = rig.step(&[]);
     assert!(commands.iter().any(|c| matches!(c, Command::Seek { .. })));
     rig.step(&[]);
@@ -279,8 +287,12 @@ fn a_new_tempo_map_moves_a_stopped_transport() {
     assert!((stopped_beat(&rig) - 5.0).abs() < 1e-9);
     let now = Frame::new(rig.now);
     let new = map_of(&[(0.0, 90.0)]);
-    rig.follower
-        .intent(Intent::Tempo(new), rig.machine.transport(), now);
+    rig.follower.intent(
+        Intent::Tempo(new),
+        rig.machine.transport(),
+        now,
+        rig.waiting(),
+    );
     for _ in 0..3 {
         rig.step(&[]);
     }

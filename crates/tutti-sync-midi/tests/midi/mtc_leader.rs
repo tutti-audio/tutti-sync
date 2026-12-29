@@ -101,6 +101,7 @@ fn follow(leader: Leader) -> Measured {
     let mut machine = Machine::new(transport);
     let mut reader = MtcReader::new(crate::mtc::labels(0, 0, 0, 0));
     let mut follower = Follower::new(TIME_CODE_FOLLOW);
+    let mut given = Vec::new();
     let instant = |time: f64| Instant::from_micros((time * 1e6).round() as u64);
 
     let mut random = Random::new();
@@ -144,11 +145,16 @@ fn follow(leader: Leader) -> Measured {
             frame: now,
             at: instant(time + OUTPUT),
         };
+        let waiting = given
+            .iter()
+            .filter_map(|&id| machine.command_frame(id))
+            .max();
         let commands = follower.step(
             machine.transport(),
             heard,
             now,
             Samples::new(BLOCK as usize),
+            waiting,
         );
         for command in commands {
             if let Command::Tempo { map, .. } = &command
@@ -158,7 +164,7 @@ fn follow(leader: Leader) -> Measured {
                 let raised = map.points().last().unwrap().tempo.get() / 120.0;
                 measured.trim = measured.trim.max((raised / speed - 1.0).abs());
             }
-            machine.command(command, now).unwrap();
+            given.push(machine.command(command, now).unwrap().id);
         }
         let end = Frame::new(now.get() + BLOCK);
         while let Some(due) = machine.deadline().filter(|due| *due < end) {

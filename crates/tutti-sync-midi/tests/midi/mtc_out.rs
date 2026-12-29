@@ -178,6 +178,7 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
 
     let mut follower_side = machine();
     let mut follower = Follower::new(TIME_CODE_FOLLOW);
+    let mut given = Vec::new();
     let mut input = Input {
         reader: MtcReader::new(origin),
         sysex: Vec::new(),
@@ -228,8 +229,13 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
             at: instant(now + OUTPUT),
         };
         let latency = Samples::new(BLOCK as usize);
-        for command in follower.step(follower_side.transport(), heard, Frame::new(now), latency) {
-            follower_side.command(command, Frame::new(now)).unwrap();
+        let waiting = given
+            .iter()
+            .filter_map(|&id| follower_side.command_frame(id))
+            .max();
+        let transport = follower_side.transport();
+        for command in follower.step(transport, heard, Frame::new(now), latency, waiting) {
+            given.push(follower_side.command(command, Frame::new(now)).unwrap().id);
         }
         while let Some(due) = follower_side
             .deadline()

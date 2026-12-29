@@ -49,6 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Message::RealTime(RealTime::Start);
     reader.receive(start, Instant::from_micros(0)).into_iter().for_each(|e| follower.source(e));
     let mut clocks = 0;
+    // The numbers of the follower's commands.
+    let mut given = Vec::new();
 
     for block in 0..300 {
         let now = Instant::from_micros(block * 10_000);
@@ -62,8 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Once a block: ask what the transport should do, and do it.
         let frame = Frame::new(block * 480);
         let heard = Heard { frame, at: now };
-        for command in follower.step(machine.transport(), heard, frame, Samples::ZERO) {
-            machine.command(command, frame)?;
+        // The frame on which the last of the follower's commands that still wait takes effect.
+        given.retain(|&id| machine.is_waiting(id));
+        let waiting = given.iter().filter_map(|&id| machine.command_frame(id)).max();
+        for command in follower.step(machine.transport(), heard, frame, Samples::ZERO, waiting) {
+            given.push(machine.command(command, frame)?.id);
         }
         // An audio engine does this as it renders.
         let end = Frame::new((block + 1) * 480);

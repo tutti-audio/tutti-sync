@@ -288,7 +288,8 @@ struct Source {
 /// // The next block starts at frame 0, which is heard 10 ms after that.
 /// let now = Frame::ZERO;
 /// let heard = Heard { frame: now, at: Instant::from_micros(1_010_000) };
-/// for command in follower.step(machine.transport(), heard, now, Samples::ZERO) {
+/// // The follower has given no command yet, so none of its commands waits.
+/// for command in follower.step(machine.transport(), heard, now, Samples::ZERO, None) {
 ///     machine.command(command, now)?;
 /// }
 ///
@@ -385,7 +386,11 @@ struct Source {
 /// largest block, which every node can meet. A command cannot be taken back, except for a play,
 /// which a stop cancels.
 ///
-/// So while a command has not taken effect, the step gives no correction. After it, the step
+/// So while a command of the follower has not taken effect, the step gives no correction. You say
+/// so with `waiting`: the frame on which the last of them that still waits takes effect, or `None`.
+/// The machine answers that for the number that [`command`](tutti_timeline::Machine::command)
+/// returned: [`command_frame`](tutti_timeline::Machine::command_frame). A command it refused does
+/// not wait, so the next step gives it again. After it, the step
 /// compares what is in force where its next commands go with what it wants, and gives the
 /// difference: a refused command is given again. It reads the transport on that frame
 /// ([`Transport::at`]), so the changes queued in it count whether or not the machine has been
@@ -416,9 +421,6 @@ pub struct Follower {
     paced: bool,
     /// Whether the source has owned the position, which turns the loop off.
     took_position: bool,
-    /// The frame of the latest commands, and whether the transport rolls after them.
-    issued: Option<Frame>,
-    will_roll: bool,
     trim: Trim,
     /// The frame of the last correction.
     corrected: Option<Frame>,
@@ -449,8 +451,6 @@ impl Follower {
             past: Past::default(),
             paced: false,
             took_position: false,
-            issued: None,
-            will_roll: false,
             trim: Trim::default(),
             corrected: None,
             over: None,
@@ -573,6 +573,11 @@ impl Follower {
     /// Call it once a block. `heard` lines up the audio clock with the input's, `next_block` is the
     /// first frame not yet rendered and `latency` the graph's output latency.
     ///
+    /// `waiting` is the frame on which the last of the follower's commands that still wait takes
+    /// effect, or `None` if none waits: those of earlier steps, and of
+    /// [`intent`](Self::intent). Commands of your own do not count. Whether the transport rolls
+    /// once they are in is read from `transport`.
+    ///
     /// # Examples
     ///
     /// A source that is not playing is moved to the third bar, and the stopped transport goes with
@@ -596,9 +601,16 @@ impl Follower {
     ///
     /// let now = Frame::ZERO;
     /// let heard = Heard { frame: now, at: Instant::from_micros(1_000_000) };
-    /// for command in follower.step(machine.transport(), heard, now, Samples::ZERO) {
-    ///     machine.command(command, now)?;
+    /// // The number of each command, to ask the machine about it.
+    /// let mut given = Vec::new();
+    /// for command in follower.step(machine.transport(), heard, now, Samples::ZERO, None) {
+    ///     given.push(machine.command(command, now)?.id);
     /// }
+    ///
+    /// // Before it has taken effect, say so: the step then gives nothing again.
+    /// let waiting = given.iter().filter_map(|&id| machine.command_frame(id)).max();
+    /// assert!(follower.step(machine.transport(), heard, now, Samples::ZERO, waiting).is_empty());
+    ///
     /// let due = machine.deadline().unwrap();
     /// machine.advance(due);
     /// assert_eq!(machine.transport().position_at(due).beat, Beat::new(8.0));
@@ -610,6 +622,7 @@ impl Follower {
         heard: Heard,
         next_block: Frame,
         latency: Samples,
+        waiting: Option<Frame>,
     ) -> Commands {
         let target = next_block + latency + transport.max_block();
         // A change queued in the snapshot is in force from its own frame, advanced to or not:
@@ -617,6 +630,13 @@ impl Follower {
         // this step's commands go.
         let moving_now = matches!(
             transport.at(next_block).playback(),
+            Playback::Playing { .. }
+        );
+        // Whether it rolls once the commands that wait are in too.
+        let rolls = matches!(
+            transport
+                .at(waiting.map_or(target, |frame| frame.max(target)))
+                .playback(),
             Playback::Playing { .. }
         );
         let transport = transport.at(target);
@@ -628,13 +648,8 @@ impl Follower {
             let ahead = target.get() as f64 - heard.frame.get() as f64;
             seconds_between(since, heard.at) + ahead / rate
         };
-        let pending = self.issued.is_some_and(|frame| next_block <= frame);
+        let pending = waiting.is_some();
         let fresh = core::mem::take(&mut self.fresh);
-        let rolls = if pending {
-            self.will_roll
-        } else {
-            matches!(transport.playback(), Playback::Playing { .. })
-        };
         let at = At::Frame(target);
         let mut position: ArrayVec<Command, 2> = ArrayVec::new();
         let mut tempo = None;
@@ -864,17 +879,14 @@ impl Follower {
             }
         }
         commands.extend(position);
-        if !commands.is_empty() {
-            self.issued = Some(target);
-            self.will_roll = will_roll;
-        }
         self.kept = Some(kept);
         commands
     }
 
     /// Takes what the user asks while following.
     ///
-    /// `next_block` is the first frame not yet rendered. The [`Reply`] has the commands for the
+    /// `next_block` is the first frame not yet rendered and `waiting` is as for
+    /// [`step`](Self::step). The [`Reply`] has the commands for the
     /// transport, and what to [`Ask`] of the source if your program can control it.
     ///
     /// # Examples
@@ -893,19 +905,32 @@ impl Follower {
     /// let mut follower = Follower::new(FollowSettings::default());
     ///
     /// // Play: it is the source that has to start.
-    /// let reply = follower.intent(Intent::Play, &transport, Frame::ZERO);
+    /// let reply = follower.intent(Intent::Play, &transport, Frame::ZERO, None);
     /// assert_eq!(reply.ask, Some(Ask::Play));
     ///
     /// // Seek: it is the source that has to move.
-    /// let reply = follower.intent(Intent::Seek(Beat::new(8.0)), &transport, Frame::ZERO);
+    /// let reply = follower.intent(Intent::Seek(Beat::new(8.0)), &transport, Frame::ZERO, None);
     /// assert_eq!(reply.ask, Some(Ask::Locate(Beat::new(8.0))));
     ///
     /// // Stop: no start of the source is followed until the next Play.
-    /// let reply = follower.intent(Intent::Stop, &transport, Frame::ZERO);
+    /// let reply = follower.intent(Intent::Stop, &transport, Frame::ZERO, None);
     /// assert_eq!(reply.ask, Some(Ask::Stop));
     /// assert_eq!(follower.status().following, Following::Disarmed);
     /// ```
-    pub fn intent(&mut self, intent: Intent, transport: &Transport, next_block: Frame) -> Reply {
+    pub fn intent(
+        &mut self,
+        intent: Intent,
+        transport: &Transport,
+        next_block: Frame,
+        waiting: Option<Frame>,
+    ) -> Reply {
+        // Whether it rolls once the commands that wait are in.
+        let rolls = matches!(
+            transport
+                .at(waiting.map_or(next_block, |frame| frame.max(next_block)))
+                .playback(),
+            Playback::Playing { .. }
+        );
         let transport = transport.at(next_block);
         let mut kept = self.take_kept(transport);
         let mut reply = Reply::default();
@@ -930,11 +955,6 @@ impl Follower {
                 }
             }
             Intent::Stop => {
-                let pending = self.issued.filter(|&frame| next_block <= frame);
-                let rolls = match pending {
-                    Some(_) => self.will_roll,
-                    None => matches!(transport.playback(), Playback::Playing { .. }),
-                };
                 self.following = Following::Disarmed;
                 self.start = None;
                 self.halt = None;
@@ -947,8 +967,6 @@ impl Follower {
                         at: At::NextBlock,
                         mode: StopMode::Pause,
                     });
-                    self.issued = Some(pending.unwrap_or(next_block));
-                    self.will_roll = false;
                     self.halt = Some(Halt {
                         stop: true,
                         to: None,
@@ -1029,7 +1047,7 @@ impl Follower {
     /// let mut follower = Follower::new(FollowSettings::default());
     ///
     /// let new = Bpm::new(90.0).unwrap();
-    /// follower.intent(Intent::Tempo(TempoMap::constant(new)), &transport, Frame::ZERO);
+    /// follower.intent(Intent::Tempo(TempoMap::constant(new)), &transport, Frame::ZERO, None);
     /// assert_eq!(follower.app_tempo_map(&transport).constant_tempo(), Some(new));
     /// ```
     #[must_use]

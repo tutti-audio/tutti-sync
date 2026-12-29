@@ -146,6 +146,7 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
     let mut machine = Machine::new(transport);
     let mut reader = ClockReader::new();
     let mut follower = Follower::new(MIDI_CLOCK_FOLLOW);
+    let mut given = Vec::new();
     let instant = |time: f64| Instant::from_micros((time * 1e6).round() as u64);
 
     let (messages, last) = messages();
@@ -169,13 +170,18 @@ fn a_leaders_clock_is_followed_through_a_ramp_a_wrap_a_silence_and_a_stop() {
             frame: now,
             at: instant(time + OUTPUT),
         };
+        let waiting = given
+            .iter()
+            .filter_map(|&id| machine.command_frame(id))
+            .max();
         for command in follower.step(
             machine.transport(),
             heard,
             now,
             Samples::new(BLOCK as usize),
+            waiting,
         ) {
-            machine.command(command, now).unwrap();
+            given.push(machine.command(command, now).unwrap().id);
         }
         let end = Frame::new(now.get() + BLOCK);
         while let Some(due) = machine.deadline().filter(|due| *due < end) {

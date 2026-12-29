@@ -55,7 +55,7 @@
 //! use tutti_sync_midi::tutti_midi1::system::{Message as System, RealTime};
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_music::MeterMap;
 //! use tutti_sync_midi::tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-//! use tutti_sync_midi::tutti_sync::tutti_timeline::{Machine, Playback, Transport};
+//! use tutti_sync_midi::tutti_sync::tutti_timeline::{CommandId, Machine, Playback, Transport};
 //! use tutti_sync_midi::tutti_ump::{Group, Instant, Message, Ump};
 //! use tutti_sync_midi::tutti_sync::tutti_units::{Bpm, Frame, SampleRate, Samples};
 //! use tutti_sync_midi::tutti_sync::{FollowSettings, Follower, Heard};
@@ -65,6 +65,8 @@
 //!     follower: Follower,
 //!     /// The app's transport.
 //!     machine: Machine,
+//!     /// The numbers of the follower's commands.
+//!     given: Vec<CommandId>,
 //! }
 //!
 //! impl Following {
@@ -75,6 +77,7 @@
 //!             reader,
 //!             follower: Follower::new(settings),
 //!             machine: Machine::new(transport),
+//!             given: Vec::new(),
 //!         }
 //!     }
 //!
@@ -92,12 +95,19 @@
 //!         if let Some(event) = self.reader.on_timeout(now) {
 //!             self.follower.source(event);
 //!         }
+//!         // The frame on which the last of the follower's commands that still wait takes
+//!         // effect.
+//!         self.given.retain(|&id| self.machine.is_waiting(id));
+//!         let ids = self.given.iter();
+//!         let waiting = ids.filter_map(|&id| self.machine.command_frame(id)).max();
 //!         let commands = self
 //!             .follower
-//!             .step(self.machine.transport(), heard, next_block, latency);
+//!             .step(self.machine.transport(), heard, next_block, latency, waiting);
 //!         for command in commands {
-//!             if self.machine.command(command, next_block + latency).is_err() {
+//!             match self.machine.command(command, next_block + latency) {
+//!                 Ok(queued) => self.given.push(queued.id),
 //!                 // The transport refused it, its queue being full: report it.
+//!                 Err(_) => {}
 //!             }
 //!         }
 //!     }
