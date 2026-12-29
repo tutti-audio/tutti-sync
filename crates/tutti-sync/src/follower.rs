@@ -1,5 +1,7 @@
 use crate::event::{Position, Reading, SourceEvent};
 use crate::history::{Past, is_near};
+use crate::source::{Motion, Pace, Place, Source, beat_of};
+use crate::state::{Halt, Joins, State};
 use crate::trim::Trim;
 use arrayvec::ArrayVec;
 use core::time::Duration;
@@ -220,31 +222,32 @@ pub struct AppTransport {
     pub loop_region: Option<LoopRegion>,
 }
 
-/// A position the transport is to be brought to while it does not roll.
-#[derive(Clone, Copy, Debug)]
-struct Halt {
-    /// Whether a rolling transport is to be stopped for it.
-    stop: bool,
-    to: Option<Position>,
+/// What a step reads before it decides what to command.
+struct Block<'a> {
+    /// The frame the step's commands go on.
+    target: Frame,
+    /// When the frame of [`Heard`] is heard.
+    heard: Instant,
+    /// The transport on `target`.
+    transport: &'a Transport,
+    /// The app's tempo map.
+    map: &'a TempoMap,
+    rate: f64,
+    /// Whether the transport rolls once the commands that wait are in.
+    rolls: bool,
+    /// Whether a command of the follower waits.
+    pending: bool,
+    /// Where the source is when `target` is heard, if it rolls.
+    source_at: Option<Position>,
+    source_beat: Option<Beat>,
 }
 
-/// What the events have said of the source.
-#[derive(Clone, Copy, Debug, Default)]
-struct Source {
-    rolling: bool,
-    /// The latest reading of its position.
-    reading: Option<(Instant, Position)>,
-    /// The latest position it stated, rolling or not.
-    last: Option<Position>,
-    /// It states a time, so the app's tempo map places it, and it runs only while it plays.
-    timed: bool,
-    tempo: Option<Bpm>,
-    speed: Option<PlaybackRate>,
-    locked: bool,
-    /// Silent since it was last read.
-    lost: bool,
-    /// Back from a silence and not yet locked: its position is not moved to.
-    finding: bool,
+/// What a step decides for the position and the tempo.
+struct Moves {
+    position: ArrayVec<Command, 2>,
+    tempo: Option<TempoMap>,
+    /// Whether the transport rolls after `position`.
+    will_roll: bool,
 }
 
 /// Keeps a transport in time with a source.
@@ -404,12 +407,7 @@ struct Source {
 pub struct Follower {
     settings: FollowSettings,
     source: Source,
-    following: Following,
-    /// The freewheel stopped the transport: only a start is followed.
-    waits_for_start: bool,
-    /// A start to act on, with the source's start position.
-    start: Option<Position>,
-    halt: Option<Halt>,
+    state: State,
     /// The app's tempo map changed under a source that states a time.
     remap: bool,
     /// An event has changed what is wanted: act though a command is pending.
@@ -441,10 +439,7 @@ impl Follower {
         Self {
             settings,
             source: Source::default(),
-            following: Following::Armed,
-            waits_for_start: false,
-            start: None,
-            halt: None,
+            state: State::default(),
             remap: false,
             fresh: false,
             kept: None,
@@ -465,106 +460,74 @@ impl Follower {
     ///
     /// See [`Follower`] for an example.
     pub fn source(&mut self, event: SourceEvent) {
-        let rolled = matches!(
-            self.following,
-            Following::Rolling | Following::Freewheeling { .. }
-        );
-        match event {
+        let news = match event {
             SourceEvent::Start { at, position } => {
                 self.source.states(position);
-                self.source.rolling = true;
-                self.source.reading = Some((at, position));
-                self.source.lost = false;
-                self.waits_for_start = false;
-                if self.following != Following::Disarmed {
-                    self.following = Following::Rolling;
-                    self.start = Some(position);
-                    self.halt = None;
-                    self.fresh = true;
-                }
+                self.source.motion = Motion::Rolling { read: at, position };
+                self.state.source_starts(position)
             }
             SourceEvent::Timing {
                 at,
                 reading,
                 locked,
             } => {
-                let position = match reading {
-                    Reading::Song { beat, tempo } => {
-                        self.source.timed = false;
-                        self.source.tempo = tempo.or(self.source.tempo);
-                        beat.map(Position::Song)
-                    }
-                    Reading::Time { time, speed } => {
-                        self.source.timed = true;
-                        self.source.speed = speed.or(self.source.speed);
-                        time.map(Position::Time)
-                    }
-                };
-                self.source.locked = locked;
-                if let Some(position) = position {
-                    self.source.states(position);
-                    self.source.rolling = true;
-                    self.source.reading = Some((at, position));
-                    self.source.lost = false;
-                    // A time is stated only while it plays; a beat may be a clock sent
-                    // while stopped, after a Stop that was not heard.
-                    if self.source.timed {
-                        self.waits_for_start = false;
-                    }
-                    if matches!(self.following, Following::Freewheeling { .. }) {
-                        self.following = Following::Rolling;
-                    }
-                }
-                if locked {
-                    self.source.finding = false;
-                }
+                self.read(at, reading, locked);
+                false
             }
             SourceEvent::Stop { position, .. } => {
                 if let Some(position) = position {
                     self.source.states(position);
                 }
-                self.source.rolling = false;
-                self.source.lost = false;
-                self.source.reading = None;
-                self.waits_for_start = false;
-                if rolled {
-                    self.following = Following::Armed;
-                    self.start = None;
-                    self.halt = Some(Halt {
-                        stop: true,
-                        to: position,
-                    });
-                    self.fresh = true;
-                } else if self.following == Following::Armed && position.is_some() {
-                    let stop = self.halt.is_some_and(|halt| halt.stop);
-                    self.halt = Some(Halt { stop, to: position });
-                    self.fresh = true;
-                }
+                self.source.motion = Motion::Stopped;
+                self.state.source_stops(position)
             }
             SourceEvent::Locate { position } => {
                 self.source.states(position);
-                if self.following == Following::Armed && (!self.source.rolling || self.source.lost)
-                {
-                    self.source.rolling = false;
-                    self.source.reading = None;
-                    let stop = self.halt.is_some_and(|halt| halt.stop);
-                    self.halt = Some(Halt {
-                        stop,
-                        to: Some(position),
-                    });
-                    self.fresh = true;
+                // A rolling source says where it is in its readings.
+                let moves =
+                    !self.source.motion.is_rolling() && matches!(self.state, State::Armed { .. });
+                if moves {
+                    self.source.motion = Motion::Stopped;
                 }
+                moves && self.state.source_locates(position)
             }
-            SourceEvent::Lost { at } => {
-                if self.source.rolling {
-                    self.source.lost = true;
-                    self.source.finding = true;
-                    if self.following == Following::Rolling {
-                        self.following = Following::Freewheeling { since: at };
-                        self.fresh = true;
-                    }
-                }
+            SourceEvent::Lost { at } => self.source.lose() && self.state.source_lost(at),
+        };
+        self.fresh |= news;
+    }
+
+    /// Takes a reading of the source.
+    fn read(&mut self, at: Instant, reading: Reading, locked: bool) {
+        let position = match reading {
+            Reading::Song { beat, tempo } => {
+                let before = match self.source.pace {
+                    Pace::Song { tempo } => tempo,
+                    Pace::Time { .. } => None,
+                };
+                self.source.pace = Pace::Song {
+                    tempo: tempo.or(before),
+                };
+                beat.map(Position::Song)
             }
+            Reading::Time { time, speed } => {
+                let before = match self.source.pace {
+                    Pace::Time { speed } => speed,
+                    Pace::Song { .. } => None,
+                };
+                self.source.pace = Pace::Time {
+                    speed: speed.or(before),
+                };
+                time.map(Position::Time)
+            }
+        };
+        self.source.locked = locked;
+        if let Some(position) = position {
+            self.source.states(position);
+            self.source.motion = Motion::Rolling { read: at, position };
+            self.state.source_reads(self.source.is_timed());
+        }
+        if locked {
+            self.source.place = Place::Known;
         }
     }
 
@@ -648,195 +611,225 @@ impl Follower {
             let ahead = target.get() as f64 - heard.frame.get() as f64;
             seconds_between(since, heard.at) + ahead / rate
         };
-        let pending = waiting.is_some();
         let fresh = core::mem::take(&mut self.fresh);
-        let at = At::Frame(target);
-        let mut position: ArrayVec<Command, 2> = ArrayVec::new();
-        let mut tempo = None;
-        let mut will_roll = rolls;
 
-        if let Following::Freewheeling { since } = self.following
+        if let State::Freewheeling { since, .. } = self.state
             && let Freewheel::For(time) = self.settings.freewheel
             && until_heard(since) >= time.get()
         {
-            self.following = Following::Armed;
-            self.waits_for_start = true;
             // A time source's freewheel ran past where it stopped: go back there.
-            let to = self.source.last.filter(|_| self.source.timed);
-            self.halt = Some(Halt { stop: true, to });
+            let to = self.source.last.filter(|_| self.source.is_timed());
+            self.state.freewheel_over(to);
         }
-        if self.following == Following::Armed
-            && self.source.rolling
-            && !self.source.lost
-            && !self.waits_for_start
-            && self.source.reading.is_some()
-        {
-            self.following = Following::Rolling;
-            self.halt = None;
+        if self.source.motion.is_rolling() {
+            self.state.join();
         }
-
         let remapped = core::mem::take(&mut self.remap);
         if remapped {
-            // The source's place is another beat now: move there.
-            match self.following {
-                Following::Rolling => self.start = self.start.or(self.source.last),
-                Following::Armed
-                    if self.halt.is_none() && (!self.source.rolling || self.source.lost) =>
-                {
-                    self.halt = Some(Halt {
-                        stop: false,
-                        to: self.source.last,
-                    });
-                }
-                Following::Armed | Following::Freewheeling { .. } | Following::Disarmed => {}
-            }
+            self.state
+                .new_map(self.source.motion.is_rolling(), self.source.last);
         }
 
         // Where the source is when `target` is heard.
-        let source_at = self.source.reading.map(|(read, position)| {
+        let source_at = self.source.motion.reading().map(|(read, position)| {
             let since = until_heard(read) + self.settings.offset.get();
             match position {
                 Position::Song(beat) => {
-                    let bpm = self
-                        .source
-                        .tempo
-                        .unwrap_or_else(|| transport.position_at(target).tempo);
+                    let bpm = match self.source.pace {
+                        Pace::Song { tempo } => tempo,
+                        Pace::Time { .. } => None,
+                    };
+                    let bpm = bpm.unwrap_or_else(|| transport.position_at(target).tempo);
                     Position::Song(Beat::new(beat.get() + since * bpm.get() / 60.0))
                 }
                 Position::Time(time) => {
-                    let speed = self.source.speed.unwrap_or(PlaybackRate::UNITY);
-                    Position::Time(Seconds::new(time.get() + since * speed.get()))
+                    Position::Time(Seconds::new(time.get() + since * self.source.speed().get()))
                 }
             }
         });
-        let source_beat = source_at.map(|position| beat_of(map, position));
-        let stopped_on = |beat: Beat| {
-            !pending
-                && matches!(transport.playback(), Playback::Stopped { beat: here }
-                    if (here.get() - beat.get()).abs() < 1e-9)
+        let block = Block {
+            target,
+            heard: heard.at,
+            transport,
+            map,
+            rate,
+            rolls,
+            pending: waiting.is_some(),
+            source_at,
+            source_beat: source_at.map(|position| beat_of(map, position)),
         };
-        let seek = |to: Beat| Command::Seek { to, at };
+        let mut moves = Moves {
+            position: ArrayVec::new(),
+            tempo: None,
+            will_roll: rolls,
+        };
 
-        match self.following {
-            Following::Rolling => {
-                let joins = !rolls && !pending && !self.source.lost;
-                if let Some(to) = self.start.take() {
-                    if let Some(source) = source_beat {
-                        // A stopped transport can start where the source did, if it is not
-                        // then too far behind. One whose stop has not taken effect is still
-                        // moving: a loop wrap's Stop and Start may fall on two steps.
-                        let moving = rolls || moving_now;
-                        let from = beat_of(map, to);
-                        let to = if moving
-                            || self.source.timed
-                            || source.get() - from.get() > SLIP_BEATS
-                        {
-                            source
-                        } else {
-                            from
-                        };
-                        if rolls || !stopped_on(to) {
-                            position.push(seek(to));
-                        }
-                        if !rolls {
-                            position.push(Command::Play { at });
-                        }
-                        will_roll = true;
-                        self.restart(target);
-                    }
-                } else if joins {
-                    if let Some(to) = source_beat {
-                        position.push(seek(to));
-                        position.push(Command::Play { at });
-                        will_roll = true;
-                        self.restart(target);
-                    }
-                } else if !pending
-                    && !self.source.lost
-                    && let Some(source) = source_beat
-                    && let Some((ahead, error)) = source_at.and_then(|at| {
-                        let here = transport.position_at(target).beat;
-                        self.source.lead(map, at, here)
-                    })
-                {
-                    self.error = Some(error);
-                    if ahead.abs() > SLIP_BEATS && !self.source.finding {
-                        let since = *self.over.get_or_insert(heard.at);
-                        if seconds_between(since, heard.at) >= SLIP_SECONDS {
-                            position.push(seek(source));
-                            self.slips = self.slips.saturating_add(1);
-                            self.restart(target);
-                        }
-                    } else {
-                        self.over = None;
-                    }
-                    let elapsed = self.corrected.map_or(INTERVAL, |last| {
-                        (target.get() as f64 - last.get() as f64) / rate
-                    });
-                    // Half a frame of slack keeps a period that is a whole number of blocks.
-                    let due = !self.source.locked || elapsed >= INTERVAL - 0.5 / rate;
-                    if position.is_empty() && due {
-                        let raise = self.trim.update(error, elapsed.min(INTERVAL));
-                        tempo = self.source.pace(map, raise, true);
-                        self.corrected = Some(target);
-                    }
+        match self.state {
+            State::Rolling { goal } => {
+                self.state = State::Rolling { goal: None };
+                match goal {
+                    Some(from) => self.start_from(from, rolls || moving_now, &block, &mut moves),
+                    None => self.keep_up(&block, &mut moves),
                 }
-                if !position.is_empty() {
-                    tempo = self.source.pace(map, 0.0, true);
+                if !moves.position.is_empty() {
+                    moves.tempo = self.source.tempo_map(map, 0.0, true);
                 }
             }
-            Following::Freewheeling { .. } => {
-                if !rolls && !pending {
-                    position.push(Command::Play { at });
-                    will_roll = true;
-                }
-                if remapped && let Some(source) = source_beat {
-                    position.push(seek(source));
-                    self.restart(target);
-                }
-                // At the source's tempo or speed, without the correction.
-                if fresh || !pending {
-                    tempo = self.source.pace(map, 0.0, true);
-                    self.trim.reset();
-                }
-            }
-            Following::Armed | Following::Disarmed => {
-                if let Some(halt) = self.halt
-                    && (fresh || !pending)
+            State::Freewheeling { .. } => self.freewheel(remapped, fresh, &block, &mut moves),
+            State::Armed { goal, .. } | State::Disarmed { goal, .. } => {
+                if let Some(halt) = goal
+                    && (fresh || !block.pending)
                 {
-                    if rolls && halt.stop {
-                        position.push(Command::Stop {
-                            at,
-                            mode: StopMode::Pause,
-                        });
-                        will_roll = false;
-                        self.restart(target);
-                    }
-                    let to = halt.to.map(|to| beat_of(map, to));
-                    if let Some(beat) = to
-                        && !will_roll
-                        && !stopped_on(beat)
-                    {
-                        position.push(seek(beat));
-                    }
-                    // Done once it is seen to be so, or if it asks nothing of a transport the
-                    // app has rolling.
-                    if position.is_empty() && !pending {
-                        self.halt = None;
-                    }
+                    self.halt(halt, &block, &mut moves);
                 }
-                if !pending {
-                    let elapsed = self.corrected.map_or(INTERVAL, |last| {
-                        (target.get() as f64 - last.get() as f64) / rate
-                    });
-                    if !self.source.locked || elapsed >= INTERVAL - 0.5 / rate {
-                        tempo = self.source.pace(map, 0.0, false);
-                        self.corrected = Some(target);
-                    }
-                }
+                self.follow_pace(&block, &mut moves);
             }
         }
+        let commands = self.commands(&block, moves);
+        self.kept = Some(kept);
+        commands
+    }
 
+    /// Rolls from `from`, where a Start or a new tempo map says to be.
+    fn start_from(&mut self, from: Position, moving: bool, block: &Block<'_>, moves: &mut Moves) {
+        let Some(source) = block.source_beat else {
+            return;
+        };
+        // A stopped transport can start where the source did, if it is not then too far
+        // behind. One whose stop has not taken effect is still moving: a loop wrap's Stop and
+        // Start may fall on two steps.
+        let from = beat_of(block.map, from);
+        let to = if moving || self.source.is_timed() || source.get() - from.get() > SLIP_BEATS {
+            source
+        } else {
+            from
+        };
+        if block.rolls || !block.stopped_on(to) {
+            moves.position.push(block.seek(to));
+        }
+        if !block.rolls {
+            moves.position.push(block.play());
+        }
+        moves.will_roll = true;
+        self.restart(block.target);
+    }
+
+    /// Rolls on with the source: joins it with a stopped transport, and otherwise corrects the
+    /// difference.
+    fn keep_up(&mut self, block: &Block<'_>, moves: &mut Moves) {
+        if block.pending {
+            return;
+        }
+        if !block.rolls {
+            if let Some(to) = block.source_beat {
+                moves.position.push(block.seek(to));
+                moves.position.push(block.play());
+                moves.will_roll = true;
+                self.restart(block.target);
+            }
+            return;
+        }
+        let Some(source) = block.source_beat else {
+            return;
+        };
+        let Some((ahead, error)) = block.source_at.and_then(|at| {
+            let here = block.transport.position_at(block.target).beat;
+            self.source.lead(block.map, at, here)
+        }) else {
+            return;
+        };
+        self.error = Some(error);
+        if ahead.abs() > SLIP_BEATS && self.source.place == Place::Known {
+            let since = *self.over.get_or_insert(block.heard);
+            if seconds_between(since, block.heard) >= SLIP_SECONDS {
+                moves.position.push(block.seek(source));
+                self.slips = self.slips.saturating_add(1);
+                self.restart(block.target);
+            }
+        } else {
+            self.over = None;
+        }
+        let elapsed = block.elapsed(self.corrected);
+        if moves.position.is_empty() && self.is_due(elapsed, block.rate) {
+            let raise = self.trim.update(error, elapsed.min(INTERVAL));
+            moves.tempo = self.source.tempo_map(block.map, raise, true);
+            self.corrected = Some(block.target);
+        }
+    }
+
+    /// Rolls on without the source, at its tempo or speed, without the correction.
+    fn freewheel(&mut self, remapped: bool, fresh: bool, block: &Block<'_>, moves: &mut Moves) {
+        if !block.rolls && !block.pending {
+            moves.position.push(block.play());
+            moves.will_roll = true;
+        }
+        if remapped && let Some(source) = block.source_beat {
+            moves.position.push(block.seek(source));
+            self.restart(block.target);
+        }
+        if fresh || !block.pending {
+            moves.tempo = self.source.tempo_map(block.map, 0.0, true);
+            self.trim.reset();
+        }
+    }
+
+    /// Brings a transport that is not to roll with the source to where `halt` says.
+    fn halt(&mut self, halt: Halt, block: &Block<'_>, moves: &mut Moves) {
+        if block.rolls && halt.stop {
+            moves.position.push(Command::Stop {
+                at: At::Frame(block.target),
+                mode: StopMode::Pause,
+            });
+            moves.will_roll = false;
+            self.restart(block.target);
+        }
+        let to = halt.to.map(|to| beat_of(block.map, to));
+        if let Some(beat) = to
+            && !moves.will_roll
+            && !block.stopped_on(beat)
+        {
+            moves.position.push(block.seek(beat));
+        }
+        // Done once it is seen to be so, or if it asks nothing of a transport the app has
+        // rolling.
+        if moves.position.is_empty()
+            && !block.pending
+            && let State::Armed { goal, .. } | State::Disarmed { goal, .. } = &mut self.state
+        {
+            *goal = None;
+        }
+    }
+
+    /// Follows the tempo or speed of a source that the transport does not roll with.
+    fn follow_pace(&mut self, block: &Block<'_>, moves: &mut Moves) {
+        if !block.pending && self.is_due(block.elapsed(self.corrected), block.rate) {
+            moves.tempo = self.source.tempo_map(block.map, 0.0, false);
+            self.corrected = Some(block.target);
+        }
+    }
+
+    /// Whether a tempo is due, `elapsed` seconds after the last: at once while the source is
+    /// not locked. Half a frame of slack keeps a period that is a whole number of blocks.
+    fn is_due(&self, elapsed: f64, rate: f64) -> bool {
+        !self.source.locked || elapsed >= INTERVAL - 0.5 / rate
+    }
+
+    /// The commands that make `moves`, with the loop off and the map's past kept.
+    fn commands(&mut self, block: &Block<'_>, moves: Moves) -> Commands {
+        let Block {
+            target,
+            transport,
+            map,
+            rolls,
+            pending,
+            ..
+        } = *block;
+        let Moves {
+            position,
+            mut tempo,
+            will_roll,
+        } = moves;
+        let at = At::Frame(target);
         let seek_to = position.iter().find_map(|command| match command {
             Command::Seek { to, .. } => Some(*to),
             _ => None,
@@ -846,7 +839,7 @@ impl Follower {
             let here = transport.position_at(target).tempo;
             tempo = self
                 .source
-                .pace(map, 0.0, will_roll)
+                .tempo_map(map, 0.0, will_roll)
                 .or_else(|| Some(TempoMap::constant(here)));
         }
 
@@ -862,7 +855,7 @@ impl Follower {
         let playhead = Beat::new(playhead.get().max(0.0));
         // A time source says where a time is by the app's map, so a move or a stop goes back to
         // that map whole. A source that states beats says nothing of the past, which stays.
-        let starts_anew = self.source.timed && (seek_to.is_some() || !rolls);
+        let starts_anew = self.source.is_timed() && (seek_to.is_some() || !rolls);
         let compare_from = if starts_anew { Beat::ZERO } else { playhead };
         if let Some(next) = tempo
             && !is_near(transport.tempo_map(), &next, compare_from)
@@ -879,7 +872,6 @@ impl Follower {
             }
         }
         commands.extend(position);
-        self.kept = Some(kept);
         commands
     }
 
@@ -937,7 +929,7 @@ impl Follower {
         match intent {
             Intent::Tempo(map) => {
                 kept.tempo_map = map;
-                if self.source.timed {
+                if self.source.is_timed() {
                     self.remap = true;
                     self.fresh = true;
                 }
@@ -945,19 +937,16 @@ impl Follower {
             Intent::Loop(region) => kept.loop_region = region,
             Intent::Seek(beat) => reply.ask = Some(Ask::Locate(beat)),
             Intent::Play => {
-                if self.following == Following::Disarmed {
-                    self.following = Following::Armed;
-                    self.halt = None;
-                }
-                let joins = self.source.rolling && !self.source.lost && !self.waits_for_start;
-                if self.following == Following::Armed && !joins {
+                self.state.app_plays();
+                // Unless it is about to join a source that rolls already.
+                if let State::Armed { joins, .. } = self.state
+                    && !(joins == Joins::AnyReading && self.source.motion.is_rolling())
+                {
                     reply.ask = Some(Ask::Play);
                 }
             }
             Intent::Stop => {
-                self.following = Following::Disarmed;
-                self.start = None;
-                self.halt = None;
+                self.state.app_stops(rolls);
                 self.over = None;
                 self.error = None;
                 self.trim.reset();
@@ -966,10 +955,6 @@ impl Follower {
                     reply.commands.push(Command::Stop {
                         at: At::NextBlock,
                         mode: StopMode::Pause,
-                    });
-                    self.halt = Some(Halt {
-                        stop: true,
-                        to: None,
                     });
                 }
                 reply.ask = Some(Ask::Stop);
@@ -1083,14 +1068,24 @@ impl Follower {
     /// ```
     #[must_use]
     pub fn status(&self) -> Status {
+        let following = match self.state {
+            State::Armed { .. } => Following::Armed,
+            State::Rolling { .. } => Following::Rolling,
+            State::Freewheeling { since, .. } => Following::Freewheeling { since },
+            State::Disarmed { .. } => Following::Disarmed,
+        };
+        let (tempo, speed) = match self.source.pace {
+            Pace::Song { tempo } => (tempo, None),
+            Pace::Time { speed } => (None, speed),
+        };
         Status {
-            following: self.following,
+            following,
             error: self
                 .error
-                .filter(|_| self.following == Following::Rolling)
+                .filter(|_| following == Following::Rolling)
                 .map(Seconds::new),
-            tempo: self.source.tempo.filter(|_| !self.source.timed),
-            speed: self.source.speed.filter(|_| self.source.timed),
+            tempo,
+            speed,
             slips: self.slips,
         }
     }
@@ -1101,7 +1096,7 @@ impl Follower {
     /// [`status`](Self::status) for an example.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        let Following::Freewheeling { since } = self.following else {
+        let State::Freewheeling { since, .. } = self.state else {
             return None;
         };
         let Freewheel::For(time) = self.settings.freewheel else {
@@ -1128,51 +1123,30 @@ impl Follower {
     }
 }
 
-impl Source {
-    /// Takes note of a position it stated, and so of which kind of source it is.
-    fn states(&mut self, position: Position) {
-        self.last = Some(position);
-        self.timed = matches!(position, Position::Time(_));
+impl Block<'_> {
+    fn stopped_on(&self, beat: Beat) -> bool {
+        !self.pending
+            && matches!(self.transport.playback(), Playback::Stopped { beat: here }
+                if (here.get() - beat.get()).abs() < 1e-9)
     }
 
-    /// How far this source, at `position`, is ahead of the beat `here`: in beats, and in
-    /// seconds at its pace. `None` while it has given no tempo.
-    fn lead(&self, map: &TempoMap, position: Position, here: Beat) -> Option<(f64, f64)> {
-        let ahead = beat_of(map, position).get() - here.get();
-        let seconds = match position {
-            Position::Song(_) => ahead * 60.0 / self.tempo?.get(),
-            Position::Time(time) => {
-                let speed = self.speed.unwrap_or(PlaybackRate::UNITY);
-                (time.get() - map.seconds_at(here).get()) / speed.get()
-            }
-        };
-        Some((ahead, seconds))
+    /// The seconds from the correction on `last` to this step's frame, or a whole period if
+    /// there was none.
+    fn elapsed(&self, last: Option<Frame>) -> f64 {
+        last.map_or(INTERVAL, |last| {
+            (self.target.get() as f64 - last.get() as f64) / self.rate
+        })
     }
 
-    /// The tempo map that carries the transport at this source's pace, raised by the fraction
-    /// `raise`, or `None` while the source has given no tempo.
-    ///
-    /// For a time source that is the app's `map`, at the source's speed while it rolls. A
-    /// speed that takes a tempo of the map out of range leaves the map as it is, and the slip
-    /// rule keeps the position.
-    fn pace(&self, map: &TempoMap, raise: f64, rolling: bool) -> Option<TempoMap> {
-        if self.timed {
-            let speed = self.speed.unwrap_or(PlaybackRate::UNITY).get();
-            let factor = if rolling { speed * (1.0 + raise) } else { 1.0 };
-            let scaled = map.scaled(PlaybackRate::clamped(factor));
-            Some(scaled.unwrap_or_else(|_| map.clone()))
-        } else {
-            let tempo = Bpm::new(self.tempo?.get() * (1.0 + raise))?;
-            Some(TempoMap::constant(tempo))
+    fn seek(&self, to: Beat) -> Command {
+        let at = At::Frame(self.target);
+        Command::Seek { to, at }
+    }
+
+    fn play(&self) -> Command {
+        Command::Play {
+            at: At::Frame(self.target),
         }
-    }
-}
-
-/// The beat of `position`, by the app's `map` for a time.
-fn beat_of(map: &TempoMap, position: Position) -> Beat {
-    match position {
-        Position::Song(beat) => beat,
-        Position::Time(time) => map.beat_at_seconds(time),
     }
 }
 

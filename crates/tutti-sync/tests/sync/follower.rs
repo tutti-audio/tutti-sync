@@ -849,3 +849,98 @@ fn a_command_moved_past_its_frame_is_not_given_twice() {
     assert!(step_saying(&mut rig, None).is_empty());
     assert_eq!(stopped_beat(&rig), 12.0);
 }
+
+/// A Start and a loss between two steps: the Start is still to be acted on when the source
+/// returns, so the transport moves to it at once, locked or not.
+#[test]
+fn a_start_not_acted_on_before_a_loss_moves_the_transport_when_the_source_returns() {
+    let mut rig = Rig::new(CLOCK);
+    let source = Source::new(rig.time() - 1.0, 120.0);
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Song(Beat::new(2.0)),
+    };
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[start, lost]);
+    for _ in 0..3 {
+        rig.step(&[]);
+    }
+    let mut reading = rig.reading(&source);
+    if let SourceEvent::Timing { locked, .. } = &mut reading {
+        *locked = false;
+    }
+    let commands = rig.step(&[reading]);
+    assert!(seeks(&commands), "{commands:?}");
+}
+
+/// The same, but the freewheel ends first, and the source then stops and is read again. The
+/// Start is over with the freewheel: the transport joins the source where it is, beat 2 at the
+/// reading and so 2.08 when the frame 40 ms on is heard, not the start position, beat 8.
+#[test]
+fn a_start_not_acted_on_is_over_with_the_freewheel() {
+    let mut rig = Rig::new(CLOCK);
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Song(Beat::new(8.0)),
+    };
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[start, lost]);
+    for _ in 0..120 {
+        rig.step(&[]);
+    }
+    assert_eq!(rig.follower.status().following, Following::Armed);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        position: Some(Position::Song(Beat::ZERO)),
+    };
+    rig.step(&[stop]);
+    for _ in 0..10 {
+        rig.step(&[]);
+    }
+    assert_eq!(stopped_beat(&rig), 0.0);
+    let source = Source::new(rig.time() - 1.0, 120.0);
+    let commands = rig.follow(&source);
+    let to = commands.iter().find_map(|command| match command {
+        Command::Seek { to, .. } => Some(to.get()),
+        _ => None,
+    });
+    assert!((to.unwrap() - 2.08).abs() < 1e-9, "{commands:?}");
+}
+
+/// A source that was lost, then stopped and started again, is not moved to until a reading of it
+/// is locked, though it is a beat off.
+#[test]
+fn a_stop_and_a_start_after_a_loss_still_wait_for_a_lock() {
+    let (mut rig, mut source) = rolling(120.0);
+    let lost = SourceEvent::Lost { at: rig.instant() };
+    rig.step(&[lost]);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        position: Some(Position::Song(Beat::ZERO)),
+    };
+    rig.step(&[stop]);
+    for _ in 0..10 {
+        rig.step(&[]);
+    }
+    let unlocked = |rig: &Rig, source: &Source| {
+        let mut reading = rig.reading(source);
+        if let SourceEvent::Timing { locked, .. } = &mut reading {
+            *locked = false;
+        }
+        reading
+    };
+    source.shift = 0.0;
+    source.started = rig.time();
+    let start = SourceEvent::Start {
+        at: rig.instant(),
+        position: Position::Song(Beat::ZERO),
+    };
+    let reading = unlocked(&rig, &source);
+    rig.step(&[start, reading]);
+    source.shift += 1.0;
+    for _ in 0..100 {
+        let reading = unlocked(&rig, &source);
+        assert!(!seeks(&rig.step(&[reading])));
+    }
+    assert!((0..100).any(|_| seeks(&rig.follow(&source))));
+}
