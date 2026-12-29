@@ -393,9 +393,6 @@ struct Moves {
 /// largest block, which every node can meet. Once queued, a command stays, except for a play, which
 /// a stop cancels.
 ///
-/// Those of one step are in the order in which they matter: play or stop, seek, loop, tempo. Queue
-/// them in that order, so that a queue with little room left takes the first ones.
-///
 /// So while a command of the follower has not taken effect, the step gives no correction. You say
 /// so with `waiting`: the frame on which the last of them that still waits takes effect, or `None`.
 /// The machine answers that for the number that [`command`](tutti_timeline::Machine::command)
@@ -406,6 +403,12 @@ struct Moves {
 /// is given again: it does not wait, and what it was to change still differs. The step reads the
 /// transport on that frame ([`Transport::at`]), so the changes queued in it count whether or not
 /// the machine has been [advanced](tutti_timeline::Machine::advance) to them.
+///
+/// Those of one step are in the order in which they matter: play or stop, seek, loop, tempo. Queue
+/// them in that order, so that a queue with little room left takes the first ones.
+/// If it takes the play and refuses the seek, the song plays from the wrong place for a while: it
+/// is moved only once it has been more than a quarter beat off for half a second, as at any other
+/// time.
 ///
 /// # Memory
 ///
