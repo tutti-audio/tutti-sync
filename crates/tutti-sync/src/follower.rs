@@ -1,6 +1,6 @@
 use crate::event::{Position, Reading, SourceEvent};
 use crate::history::{Past, is_near};
-use crate::source::{Motion, Pace, Place, Source, beat_of};
+use crate::source::{Motion, Pace, Place, Source};
 use crate::state::{Halt, Joins, State};
 use crate::trim::Trim;
 use arrayvec::ArrayVec;
@@ -656,7 +656,7 @@ impl Follower {
             rolls,
             pending: waiting.is_some(),
             source_at,
-            source_beat: source_at.map(|position| beat_of(map, position)),
+            source_beat: source_at.map(|position| position.beat(map)),
         };
         let mut moves = Moves {
             position: ArrayVec::new(),
@@ -698,7 +698,7 @@ impl Follower {
         // A stopped transport can start where the source did, if it is not then too far
         // behind. One whose stop has not taken effect is still moving: a loop wrap's Stop and
         // Start may fall on two steps.
-        let from = beat_of(block.map, from);
+        let from = from.beat(block.map);
         let to = if moving || self.source.is_timed() || source.get() - from.get() > SLIP_BEATS {
             source
         } else {
@@ -783,7 +783,7 @@ impl Follower {
             moves.will_roll = false;
             self.restart(block.target);
         }
-        let to = halt.to.map(|to| beat_of(block.map, to));
+        let to = halt.to.map(|to| to.beat(block.map));
         if let Some(beat) = to
             && !moves.will_roll
             && !block.stopped_on(beat)

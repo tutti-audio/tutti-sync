@@ -108,7 +108,7 @@ impl Source {
         position: Position,
         here: Beat,
     ) -> Option<(f64, f64)> {
-        let ahead = beat_of(map, position).get() - here.get();
+        let ahead = position.beat(map).get() - here.get();
         let seconds = match position {
             Position::Song(_) => {
                 let Pace::Song { tempo } = self.pace else {
@@ -154,10 +154,12 @@ impl Source {
     }
 }
 
-/// The beat of `position`, by the app's `map` for a time.
-pub(crate) fn beat_of(map: &TempoMap, position: Position) -> Beat {
-    match position {
-        Position::Song(beat) => beat,
-        Position::Time(time) => map.beat_at_seconds(time),
+impl Position {
+    /// The beat it is at: by the app's `map` for a time.
+    pub(crate) fn beat(self, map: &TempoMap) -> Beat {
+        match self {
+            Self::Song(beat) => beat,
+            Self::Time(time) => map.beat_at_seconds(time),
+        }
     }
 }
