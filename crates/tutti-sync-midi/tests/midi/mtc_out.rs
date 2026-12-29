@@ -296,7 +296,7 @@ fn run(rate: Rate, origin: Labels, changes: &[(f64, Change)], seconds: f64) -> M
                 .map(|event| (now + event.offset.get() as u64, *event.value)),
         );
     }
-    assert_eq!(readings.losses.get().total(), 0);
+    assert_eq!(readings.losses().messages.total(), 0);
     assert_eq!(input.reader.counts().discarded_sets.lost, 0);
     assert_eq!(follower.status().slips, 0);
 

@@ -20,7 +20,7 @@ tutti-universal-sysex = { git = "https://github.com/tutti-audio/tutti-midi-spec"
 tutti-machine-control = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "fa7a52254d836f8726f45ec2e46222993d77c5d0", version = "0.1.0" }
 tutti-sync = { path = "crates/tutti-sync", version = "0.1.0", default-features = false }
 # For tests only: the node that sends MIDI Time Code, and the rig it runs in.
-tutti-nodes-midi = { git = "https://github.com/tutti-audio/tutti-nodes", rev = "96c5b7d299df732da267a82c652f2467883cc096" }
+tutti-nodes-midi = { git = "https://github.com/tutti-audio/tutti-nodes", rev = "3c20d0d08ad4803c815fb1d0445e25c738d35bc2" }
 tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", rev = "9f42cac6ddf46c4362c227b97bb4e980f5082534" }
 # The fixed-capacity list of a step's commands.
 arrayvec = { version = "0.7.6", default-features = false }
