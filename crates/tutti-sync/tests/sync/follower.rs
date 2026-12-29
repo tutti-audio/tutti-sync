@@ -823,6 +823,27 @@ fn a_refused_command_is_given_again_by_the_next_step() {
     }
 }
 
+/// A source starts the song at beat 8, and the app then stops it: it goes back to beat 8, not to
+/// where it stood before the source started.
+#[test]
+fn a_stop_that_returns_to_the_start_goes_to_where_the_source_started() {
+    let mut rig = Rig::new(CLOCK);
+    let mut source = Source::new(0.0, 120.0);
+    source.shift = 8.0;
+    rig.start(&mut source);
+    rig.roll(&source, 10);
+    let started_at = rig.machine.transport().roll_frame().unwrap();
+    let began = rig.beat_at(started_at);
+    assert!((began - 8.0).abs() < 0.25, "began on {began}");
+    rig.give(&[Command::Stop {
+        at: At::NextBlock,
+        mode: StopMode::ReturnToStart,
+    }]);
+    rig.render();
+    rig.render();
+    assert_eq!(stopped_beat(&rig), began);
+}
+
 /// With one place left in the queue, a source that starts in the middle of the song at a tempo of its own needs a play,
 /// a seek and a tempo map. They get the place one after the other, the play first, and the song ends up with the source.
 /// A stop then gets it first too.
