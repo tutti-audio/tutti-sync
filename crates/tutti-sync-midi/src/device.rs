@@ -1,24 +1,27 @@
 //! A transport that follows a device: [`DeviceFollower`].
 
+mod give_back;
+mod requests;
+
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::time::Duration;
 
 use tutti_midi1::U14;
 use tutti_midi1::system::{Common, Message as SystemMessage};
 use tutti_sync::arrayvec::ArrayVec;
-use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync::tutti_timeline::{
-    At, Command, CommandError, CommandId, LoopRegion, Machine, WaitingCommand,
-};
+use tutti_sync::tutti_timeline::{At, Command, CommandError, CommandId, Machine, WaitingCommand};
 use tutti_sync::tutti_units::{Beat, Frame, Losses, Samples};
 use tutti_sync::{AppTransport, Ask, Follower, Following, Freewheel, Heard, Intent, Status};
 use tutti_ump::sysex7::{Packets, Payload};
 use tutti_ump::{Instant, Message, Ump};
 use tutti_universal_sysex::machine_control::{Command as Control, Locate, Sequence};
-use tutti_universal_sysex::mtc::{Moment, Rate};
+use tutti_universal_sysex::mtc::Moment;
 
 use crate::config::{FollowConfig, FollowSource, MachineControl};
 use crate::packet::PacketReader;
+use give_back::Restore;
+use requests::{Device, Requests};
 
 /// The longest time between two polls while following.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -151,32 +154,6 @@ pub struct Outgoing {
     number: u64,
 }
 
-/// A message that has not been sent.
-#[derive(Clone, Copy, Debug)]
-struct Due {
-    ask: Ask,
-    /// Tells it from a later one of the same kind.
-    number: u64,
-}
-
-/// What is still to be given back to the app after the following ended.
-#[derive(Clone, Debug, Default)]
-struct Restore {
-    /// A tempo map that is not queued yet.
-    tempo: Option<TempoMap>,
-    /// A loop that is not queued yet.
-    region: Option<Option<LoopRegion>>,
-    /// The queued tempo map and loop.
-    queued_tempo: Option<CommandId>,
-    queued_loop: Option<CommandId>,
-    /// The machine's latest tempo and loop commands as the following ended. A newer one is the
-    /// app's, and wins over what waits here.
-    latest_tempo: Option<CommandId>,
-    latest_loop: Option<CommandId>,
-    /// What the machine refused for good, until a poll returns it.
-    refused: Option<CommandError>,
-}
-
 /// Has a transport follow a device that sends MIDI Clock or MIDI Time Code.
 ///
 /// It reads the packets of the device's port, starts, stops, moves and paces a [`Machine`] to
@@ -251,31 +228,101 @@ struct Restore {
 pub struct DeviceFollower {
     config: FollowConfig,
     reader: PacketReader,
-    /// `None` once ended.
-    follower: Option<Follower>,
+    phase: Phase,
     /// The app's tempo map and loop as the following began, and as it ended. While following, the
     /// follower has the current ones.
     app: AppTransport,
-    /// The commands of this value that may still wait.
-    own: ArrayVec<CommandId, { Machine::CAPACITY }>,
-    restore: Restore,
-    /// What is to be sent, in the order it is sent.
-    due: ArrayVec<Due, DUE>,
-    due_count: u64,
-    /// Whether the app last asked the device to play or to stop, or it was last told to play,
-    /// until the device is heard to do something of its own.
-    motion_asked: Option<bool>,
-    /// Whether a message that stops the device was sent, and it has not been heard to play since.
-    has_sent_stop: bool,
-    /// The frame rate the device's time code last stated.
-    stated_rate: Option<Rate>,
-    /// When a pointer that waits for the device to stop is given up.
-    pointer_limit: Option<Instant>,
-    /// Where the transport is to be moved if the engine does not move it.
-    moved_to: Option<Beat>,
+    giver: Giver,
+    requests: Requests,
     losses: FollowerLosses,
+}
+
+#[derive(Debug)]
+enum Phase {
+    Following {
+        follower: Box<Follower>,
+        /// Where the transport is to be moved if the engine does not move it.
+        moved_to: Option<Beat>,
+    },
+    /// The following has ended, and the app's tempo map and loop are on their way back.
+    Ended {
+        restore: Restore,
+        /// Whether the last [`poll`](DeviceFollower::poll), or the end, found nothing left to
+        /// give back and no command of this value waiting. It is kept, as the machine is what
+        /// knows.
+        is_finished: bool,
+    },
+}
+
+/// The commands this value gives to the machine.
+#[derive(Debug, Default)]
+struct Giver {
+    /// Those of its own that may still wait.
+    own: ArrayVec<CommandId, { Machine::CAPACITY }>,
+    /// The machine's transport has changed since the last poll.
     has_changed: bool,
-    is_finished: bool,
+}
+
+impl Giver {
+    /// Queues `command` of this value, and remembers it.
+    fn queue(
+        &mut self,
+        machine: &mut Machine,
+        command: Command,
+        from: Frame,
+    ) -> Result<CommandId, CommandError> {
+        let id = self.give_app(machine, command, from)?;
+        self.prune(machine);
+        // No more wait than the machine has room for, so this one fits.
+        let _ = self.own.try_push(id);
+        Ok(id)
+    }
+
+    /// Queues a command of the app.
+    fn give_app(
+        &mut self,
+        machine: &mut Machine,
+        command: Command,
+        from: Frame,
+    ) -> Result<CommandId, CommandError> {
+        let queued = machine.command(command, from)?;
+        self.has_changed |= queued.transport.is_some();
+        Ok(queued.id)
+    }
+
+    /// Takes back what the follower has waiting that would undo `command` of the app, which is
+    /// about to be queued.
+    fn take_back(&mut self, machine: &mut Machine, command: &Command, from: Frame) {
+        // The app chose the moment of a tempo map, a loop or a meter.
+        if !matches!(
+            command,
+            Command::Play { .. } | Command::Stop { .. } | Command::Seek { .. }
+        ) {
+            return;
+        }
+        let own = &self.own;
+        let cancelled = machine.cancel_undoing_if(command, from, |id, _| own.contains(&id));
+        self.has_changed |= cancelled.transport.is_some();
+        for cancelled in cancelled.commands {
+            self.forget(cancelled.id);
+        }
+    }
+
+    fn forget(&mut self, id: CommandId) {
+        self.own.retain(|own| *own != id);
+    }
+
+    fn prune(&mut self, machine: &Machine) {
+        self.own.retain(|own| machine.is_waiting(*own));
+    }
+
+    /// The frame on which the last of its own commands that still wait takes effect.
+    fn waiting(&self, machine: &Machine) -> Option<Frame> {
+        self.own
+            .iter()
+            .filter_map(|&id| machine.command_frame(id))
+            .max()
+    }
 }
 
 impl DeviceFollower {
@@ -302,20 +349,14 @@ impl DeviceFollower {
         let mut follower = Self {
             reader: reader(config.source),
             config,
-            follower: None,
+            phase: Phase::Ended {
+                restore: Restore::default(),
+                is_finished: false,
+            },
             app: app.clone(),
-            own: ArrayVec::new(),
-            restore: Restore::default(),
-            due: ArrayVec::new(),
-            due_count: 0,
-            motion_asked: None,
-            has_sent_stop: false,
-            stated_rate: None,
-            pointer_limit: None,
-            moved_to: None,
+            giver: Giver::default(),
+            requests: Requests::default(),
             losses: FollowerLosses::default(),
-            has_changed: false,
-            is_finished: false,
         };
         let taken = follower.take_over(app, machine, position);
         (follower, taken)
@@ -354,9 +395,9 @@ impl DeviceFollower {
         machine: &mut Machine,
         position: &RenderPosition,
     ) -> Vec<WaitingCommand> {
-        let app = match &self.follower {
-            Some(follower) => follower.app().unwrap_or(&self.app).clone(),
-            None => {
+        let app = match &self.phase {
+            Phase::Following { follower, .. } => follower.app().unwrap_or(&self.app).clone(),
+            Phase::Ended { .. } => {
                 let now = machine.transport().at(position.reachable());
                 AppTransport {
                     tempo_map: now.tempo_map().clone(),
@@ -367,11 +408,7 @@ impl DeviceFollower {
         self.reader = reader(config.source);
         self.config = config;
         self.clear_outgoing();
-        self.has_sent_stop = false;
-        self.stated_rate = None;
-        // Both are about the old device.
-        self.moved_to = None;
-        self.pointer_limit = None;
+        self.requests.forget_device();
         self.take_over(app, machine, position)
     }
 
@@ -386,10 +423,10 @@ impl DeviceFollower {
         let played = self.reader.source_plays();
         let events = self.reader.receive(packet, at);
         if let Some(code) = self.reader.time_code_read() {
-            self.stated_rate = Some(code.rate());
+            self.requests.stated_rate = Some(code.rate());
         }
         self.hear(played, at);
-        let Some(follower) = &mut self.follower else {
+        let Phase::Following { follower, .. } = &mut self.phase else {
             return false;
         };
         let said = !events.is_empty();
@@ -411,7 +448,7 @@ impl DeviceFollower {
     /// See [`losses`](Self::losses).
     pub fn port_closed(&mut self, at: Instant) -> bool {
         self.clear_outgoing();
-        let Some(follower) = &mut self.follower else {
+        let Phase::Following { follower, .. } = &mut self.phase else {
             return false;
         };
         let lost = self.reader.on_close(at);
@@ -439,64 +476,72 @@ impl DeviceFollower {
         let lost = self.reader.on_timeout(now);
         self.hear(played, now);
         // Silence is asked first: a device that fell silent is heard to have stopped.
-        if self.waits() && self.pointer_limit.is_some_and(|limit| limit <= now) {
+        let limit = self.requests.limit(self.device());
+        if limit.is_some_and(|limit| limit <= now) {
             // The device does not answer: the pointer, and what is behind it.
             self.clear_outgoing();
         }
-        if let Some(follower) = &mut self.follower {
-            if let Some(event) = lost {
-                follower.source(event);
-            }
-            let moves = match follower.status().following {
-                // The engine moves the transport, or the device says where it stands.
-                Following::Armed => false,
-                // The transport stays with a device that plays. One that has started since it
-                // was sent there has said from where.
-                Following::Rolling => false,
-                // With a freewheel that ends, the transport goes back where the device last
-                // stated to be. One that does not end heeds no statement of a silent device.
-                Following::Freewheeling { .. } => {
-                    self.config.settings.freewheel == Freewheel::Unlimited
+        let from = position.reachable();
+        match &mut self.phase {
+            Phase::Following { follower, moved_to } => {
+                if let Some(event) = lost {
+                    follower.source(event);
                 }
-                // The engine heeds no move of the device once the app has stopped it.
-                Following::Disarmed => true,
-            };
-            if let Some(to) = self.moved_to.take()
-                && moves
-            {
-                let seek = Command::Seek {
-                    to,
-                    at: At::NextBlock,
+                let moves = match follower.status().following {
+                    // The engine moves the transport, or the device says where it stands.
+                    Following::Armed => false,
+                    // The transport stays with a device that plays. One that has started since
+                    // it was sent there has said from where.
+                    Following::Rolling => false,
+                    // With a freewheel that ends, the transport goes back where the device
+                    // last stated to be. One that does not end heeds no statement of a silent
+                    // device.
+                    Following::Freewheeling { .. } => {
+                        self.config.settings.freewheel == Freewheel::Unlimited
+                    }
+                    // The engine heeds no move of the device once the app has stopped it.
+                    Following::Disarmed => true,
                 };
-                if self.queue(machine, seek, position.reachable()).is_err() {
-                    self.losses.commands += Losses::refused(1);
-                    self.moved_to = Some(to);
-                }
-            }
-        }
-        if let Some(follower) = &mut self.follower {
-            if let Some(heard) = position.heard {
-                let commands = follower.step(
-                    machine.transport(),
-                    heard,
-                    position.next_block,
-                    position.latency,
-                    waiting(&self.own, machine),
-                );
-                for command in commands {
-                    // The follower asks again at a later step for what a full queue left out.
-                    if self.queue(machine, command, position.reachable()).is_err() {
+                if let Some(to) = moved_to.take()
+                    && moves
+                {
+                    let seek = Command::Seek {
+                        to,
+                        at: At::NextBlock,
+                    };
+                    if self.giver.queue(machine, seek, from).is_err() {
                         self.losses.commands += Losses::refused(1);
+                        *moved_to = Some(to);
+                    }
+                }
+                if let Some(heard) = position.heard {
+                    // The move above counts: it is one of the own commands that wait.
+                    let commands = follower.step(
+                        machine.transport(),
+                        heard,
+                        position.next_block,
+                        position.latency,
+                        self.giver.waiting(machine),
+                    );
+                    for command in commands {
+                        // The follower asks again at a later step for what a full queue
+                        // left out.
+                        if self.giver.queue(machine, command, from).is_err() {
+                            self.losses.commands += Losses::refused(1);
+                        }
                     }
                 }
             }
-        } else {
-            self.queue_restore(machine, position.reachable());
+            Phase::Ended { restore, .. } => restore.queue(&mut self.giver, machine, from),
         }
         self.look_for_the_end(machine);
+        let refused = match &mut self.phase {
+            Phase::Ended { restore, .. } => restore.take_refused(),
+            Phase::Following { .. } => None,
+        };
         Polled {
-            has_changed: core::mem::take(&mut self.has_changed),
-            refused: self.restore.refused.take(),
+            has_changed: core::mem::take(&mut self.giver.has_changed),
+            refused,
         }
     }
 
@@ -556,9 +601,9 @@ impl DeviceFollower {
     ) -> Result<CommandRoute, CommandError> {
         let from = position.reachable();
         let next_block = position.next_block;
-        if self.follower.is_none() {
-            self.take_back(machine, &command, from);
-            let id = self.give_app(machine, command, from)?;
+        if let Phase::Ended { .. } = self.phase {
+            self.giver.take_back(machine, &command, from);
+            let id = self.giver.give_app(machine, command, from)?;
             return Ok(CommandRoute::Queued(id));
         }
         // A wrong command is refused also where it is not queued.
@@ -569,7 +614,7 @@ impl DeviceFollower {
             // A stop always works, and does not wait for a time the device may never reach.
             Command::Stop { mode, .. } => {
                 let stop = Command::Stop { at, mode };
-                self.take_back(machine, &stop, from);
+                self.giver.take_back(machine, &stop, from);
                 (Some(stop), Intent::Stop)
             }
             Command::Seek { to, .. } => (None, Intent::Seek(to)),
@@ -582,11 +627,14 @@ impl DeviceFollower {
                 });
                 (now, Intent::Tempo(map))
             }
-            other => return Ok(CommandRoute::Queued(self.give_app(machine, other, from)?)),
+            other => {
+                let id = self.giver.give_app(machine, other, from)?;
+                return Ok(CommandRoute::Queued(id));
+            }
         };
         // Queued first: a command that the queue refuses changes nothing.
         let id = match queued {
-            Some(command) => Some(self.give_app(machine, command, from)?),
+            Some(command) => Some(self.giver.give_app(machine, command, from)?),
             None => None,
         };
         let ask = match &intent {
@@ -595,10 +643,10 @@ impl DeviceFollower {
             Intent::Seek(beat) => Some(Ask::Locate(*beat)),
             _ => None,
         };
-        if let Some(follower) = &mut self.follower {
+        if let Phase::Following { follower, .. } = &mut self.phase {
             // What it answers for the transport is the app's own command, queued above, and what
             // it would ask of the device is `ask`, whatever the device does already.
-            let waiting = waiting(&self.own, machine);
+            let waiting = self.giver.waiting(machine);
             let _ = follower.intent(intent, machine.transport(), next_block, waiting);
         }
         if let Some(ask) = ask {
@@ -622,31 +670,27 @@ impl DeviceFollower {
     ///
     /// [`DeviceFollower`] has an example.
     pub fn end(&mut self, machine: &mut Machine, position: &RenderPosition) {
-        let Some(follower) = self.follower.take() else {
+        let Phase::Following { follower, .. } = &self.phase else {
             return;
         };
         if let Some(app) = follower.app() {
             self.app = app.clone();
         }
         // Its tempo maps and loops would come after what is given back.
-        let own = &self.own;
+        let own = &self.giver.own;
         let cancelled = machine.cancel_if(position.reachable(), |id, command| {
             own.contains(&id) && matches!(command, Command::Tempo { .. } | Command::Loop { .. })
         });
-        self.has_changed |= cancelled.transport.is_some();
+        self.giver.has_changed |= cancelled.transport.is_some();
         for cancelled in cancelled.commands {
-            self.own.retain(|id| *id != cancelled.id);
+            self.giver.forget(cancelled.id);
         }
-        self.restore = Restore {
-            tempo: Some(self.app.tempo_map.clone()),
-            region: Some(self.app.loop_region),
-            queued_tempo: None,
-            queued_loop: None,
-            latest_tempo: machine.latest_tempo_command(),
-            latest_loop: machine.latest_loop_command(),
-            refused: None,
+        let mut restore = Restore::new(&self.app, machine);
+        restore.queue(&mut self.giver, machine, position.reachable());
+        self.phase = Phase::Ended {
+            restore,
+            is_finished: false,
         };
-        self.queue_restore(machine, position.reachable());
         self.look_for_the_end(machine);
     }
 
@@ -663,7 +707,14 @@ impl DeviceFollower {
     /// [`DeviceFollower`] has an example.
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        self.is_finished && self.due.is_empty()
+        let is_finished = matches!(
+            self.phase,
+            Phase::Ended {
+                is_finished: true,
+                ..
+            }
+        );
+        is_finished && !self.has_outgoing()
     }
 
     /// Returns when to [`poll`](Self::poll) next, if nothing else calls for it before: in 10 ms
@@ -697,14 +748,14 @@ impl DeviceFollower {
     /// ```
     #[must_use]
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
-        let limit = self.pointer_limit.filter(|_| self.waits());
-        let next = match &self.follower {
-            Some(follower) => {
+        let limit = self.requests.limit(self.device());
+        let next = match &self.phase {
+            Phase::Following { follower, .. } => {
                 let soon = now.checked_add(POLL_INTERVAL)?;
                 let sooner = [self.reader.deadline(), follower.deadline(), limit];
                 sooner.into_iter().flatten().fold(soon, Instant::min)
             }
-            None => {
+            Phase::Ended { .. } => {
                 let limit = limit?;
                 self.reader.deadline().map_or(limit, |lost| lost.min(limit))
             }
@@ -736,16 +787,16 @@ impl DeviceFollower {
     /// ```
     #[must_use]
     pub fn status(&self) -> Status {
-        self.follower.as_ref().map_or(
-            Status {
+        match &self.phase {
+            Phase::Following { follower, .. } => follower.status(),
+            Phase::Ended { .. } => Status {
                 following: Following::Disarmed,
                 error: None,
                 tempo: None,
                 speed: None,
                 slips: 0,
             },
-            Follower::status,
-        )
+        }
     }
 
     /// Returns the app's tempo map and loop: what comes back at the end, with the changes made
@@ -755,7 +806,10 @@ impl DeviceFollower {
     /// [`set_config`](Self::set_config) has an example.
     #[must_use]
     pub fn app_transport(&self) -> &AppTransport {
-        let current = self.follower.as_ref().and_then(Follower::app);
+        let current = match &self.phase {
+            Phase::Following { follower, .. } => follower.app(),
+            Phase::Ended { .. } => None,
+        };
         current.unwrap_or(&self.app)
     }
 
@@ -831,7 +885,7 @@ impl DeviceFollower {
     #[must_use]
     pub fn outgoing(&self) -> Option<Outgoing> {
         let control = self.config.control?;
-        let due = self.due.first().filter(|_| !self.waits())?;
+        let due = self.requests.sendable(self.device())?;
         Some(Outgoing {
             packets: self.packets(due.ask, control)?,
             number: due.number,
@@ -856,24 +910,10 @@ impl DeviceFollower {
     ///
     /// [`outgoing`](Self::outgoing) has an example.
     pub fn mark_sent(&mut self, sent: &Outgoing, at: Instant) -> bool {
-        let Some(index) = self.due.iter().position(|due| due.number == sent.number) else {
-            return false;
-        };
-        let clock = self.config.source == FollowSource::MidiClock;
-        match self.due.remove(index).ask {
-            Ask::Stop => {
-                self.has_sent_stop = true;
-                if clock {
-                    self.pointer_limit = at.checked_add(ANSWER);
-                }
-                false
-            }
-            Ask::Locate(beat) => self.located(beat, at),
-            // Until it is heard to, a device that was told to play is taken to play.
-            Ask::Play => {
-                self.motion_asked = Some(true);
-                false
-            }
+        let clock = self.is_clock();
+        match self.requests.mark_sent(sent.number, at, clock) {
+            Some(Ask::Locate(beat)) => self.located(beat, at),
+            Some(Ask::Stop | Ask::Play) | None => false,
         }
     }
 
@@ -921,16 +961,14 @@ impl DeviceFollower {
         let Some(control) = self.config.control else {
             return ArrayVec::new();
         };
-        let taken = self.due.iter().filter_map(|due| {
+        let taken = self.requests.due().iter().filter_map(|due| {
             Some(Outgoing {
                 packets: self.packets(due.ask, control)?,
                 number: due.number,
             })
         });
         let taken = taken.collect();
-        self.due.clear();
-        // What the app asked for is no more for this device.
-        self.motion_asked = None;
+        self.requests.take();
         taken
     }
 
@@ -958,7 +996,7 @@ impl DeviceFollower {
     /// ```
     #[must_use]
     pub fn has_outgoing(&self) -> bool {
-        !self.due.is_empty()
+        !self.requests.due().is_empty()
     }
 
     /// Drops every message that is due, and counts each in
@@ -995,11 +1033,8 @@ impl DeviceFollower {
     /// # Ok::<(), tutti_sync_midi::tutti_sync::tutti_timeline::CommandError>(())
     /// ```
     pub fn clear_outgoing(&mut self) {
-        let dropped = self.due.len() as u64;
-        self.due.clear();
+        let dropped = self.requests.clear();
         self.losses.messages += Losses::refused(dropped);
-        // What the app asked for did not reach the device.
-        self.motion_asked = None;
     }
 
     /// Returns what could not be done, counted since the value was made.
@@ -1045,31 +1080,34 @@ impl DeviceFollower {
     ) -> Vec<WaitingCommand> {
         let from = position.reachable();
         // What was to be given back, unless the app has given a newer one since.
-        self.drop_superseded(machine);
-        let restore = core::mem::take(&mut self.restore);
-        if let Some(map) = restore.tempo {
-            app.tempo_map = map;
+        let mut restore = match &mut self.phase {
+            Phase::Ended { restore, .. } => core::mem::take(restore),
+            Phase::Following { .. } => Restore::default(),
+        };
+        restore.drop_superseded(machine);
+        if let Some(map) = restore.tempo() {
+            app.tempo_map = map.clone();
         }
-        if let Some(region) = restore.region {
+        if let Some(region) = restore.region() {
             app.loop_region = region;
         }
         let latest_tempo = machine.latest_tempo_command();
         let latest_loop = machine.latest_loop_command();
-        let own = &self.own;
+        let own = &self.giver.own;
         let cancelled = machine.cancel_if(from, |id, command| match command {
             Command::Tempo { .. } | Command::Loop { .. } => true,
             // The follower's own moves still happen.
             Command::Play { .. } | Command::Seek { .. } => !own.contains(&id),
             _ => false,
         });
-        self.has_changed |= cancelled.transport.is_some();
+        self.giver.has_changed |= cancelled.transport.is_some();
         let mut taken = Vec::new();
         for cancelled in cancelled.commands {
             let id = Some(cancelled.id);
-            let is_own = self.own.contains(&cancelled.id);
+            let is_own = self.giver.own.contains(&cancelled.id);
             // Only the last one given counts, and none of the follower's own: an older one that
             // waited for a later beat does not undo what was given since.
-            let counts = !is_own || id == restore.queued_tempo || id == restore.queued_loop;
+            let counts = !is_own || restore.has_queued(cancelled.id);
             match &cancelled.command {
                 Command::Tempo { map, .. } if counts && id == latest_tempo => {
                     app.tempo_map = map.clone();
@@ -1080,154 +1118,54 @@ impl DeviceFollower {
                 _ => {}
             }
             if is_own {
-                self.own.retain(|own| *own != cancelled.id);
+                self.giver.forget(cancelled.id);
             } else {
                 taken.push(cancelled);
             }
         }
         self.app = app.clone();
-        self.follower = Some(Follower::new(self.config.settings).with_app(app));
-        self.is_finished = false;
+        self.phase = Phase::Following {
+            follower: Box::new(Follower::new(self.config.settings).with_app(app)),
+            moved_to: None,
+        };
         taken
     }
 
-    /// Queues `command` of this value, and remembers it.
-    fn queue(
-        &mut self,
-        machine: &mut Machine,
-        command: Command,
-        from: Frame,
-    ) -> Result<CommandId, CommandError> {
-        let queued = machine.command(command, from)?;
-        let id = queued.id;
-        self.has_changed |= queued.transport.is_some();
-        self.own.retain(|own| machine.is_waiting(*own));
-        // No more wait than the machine has room for, so this one fits.
-        let _ = self.own.try_push(id);
-        Ok(id)
-    }
-
-    /// Queues a command of the app.
-    fn give_app(
-        &mut self,
-        machine: &mut Machine,
-        command: Command,
-        from: Frame,
-    ) -> Result<CommandId, CommandError> {
-        let queued = machine.command(command, from)?;
-        self.has_changed |= queued.transport.is_some();
-        Ok(queued.id)
-    }
-
-    /// Takes back what the follower has waiting that would undo `command` of the app, which is
-    /// about to be queued.
-    fn take_back(&mut self, machine: &mut Machine, command: &Command, from: Frame) {
-        // The app chose the moment of a tempo map, a loop or a meter.
-        if !matches!(
-            command,
-            Command::Play { .. } | Command::Stop { .. } | Command::Seek { .. }
-        ) {
-            return;
-        }
-        let own = &self.own;
-        let cancelled = machine.cancel_undoing_if(command, from, |id, _| own.contains(&id));
-        self.has_changed |= cancelled.transport.is_some();
-        for cancelled in cancelled.commands {
-            self.own.retain(|id| *id != cancelled.id);
-        }
-    }
-
-    /// Forgets what waits to be given back where the app has given a newer one.
-    fn drop_superseded(&mut self, machine: &Machine) {
-        if machine.latest_tempo_command() != self.restore.latest_tempo {
-            self.restore.tempo = None;
-        }
-        if machine.latest_loop_command() != self.restore.latest_loop {
-            self.restore.region = None;
-        }
-    }
-
-    /// Queues what is still to be given back, as far as that can be done.
-    fn queue_restore(&mut self, machine: &mut Machine, from: Frame) {
-        self.drop_superseded(machine);
-        let at = At::NextBlock;
-        if let Some(map) = self.restore.tempo.take() {
-            let command = Command::Tempo {
-                map: map.clone(),
-                at,
-            };
-            match self.queue(machine, command, from) {
-                Ok(id) => {
-                    self.restore.queued_tempo = Some(id);
-                    // It is now the latest, and is not the app's.
-                    self.restore.latest_tempo = Some(id);
-                }
-                // The loop waits too.
-                Err(CommandError::Full(_)) => {
-                    self.restore.tempo = Some(map);
-                    return;
-                }
-                Err(error) => self.restore.refused = Some(error),
-            }
-        }
-        let Some(region) = self.restore.region.take() else {
-            return;
-        };
-        match self.queue(machine, Command::Loop { region, at }, from) {
-            Ok(id) => {
-                self.restore.queued_loop = Some(id);
-                self.restore.latest_loop = Some(id);
-            }
-            // It can be too short at the device's tempo, which is in force until the tempo map
-            // given back is. After that a refusal is final.
-            Err(error) => {
-                let tempo_waits = self
-                    .restore
-                    .queued_tempo
-                    .is_some_and(|id| machine.is_waiting(id));
-                if tempo_waits || matches!(error, CommandError::Full(_)) {
-                    self.restore.region = Some(region);
-                } else {
-                    self.restore.refused = Some(error);
-                }
-            }
-        }
-    }
-
     fn look_for_the_end(&mut self, machine: &Machine) {
-        self.own.retain(|own| machine.is_waiting(*own));
-        self.is_finished = self.follower.is_none()
-            && self.restore.refused.is_none()
-            && self.restore.tempo.is_none()
-            && self.restore.region.is_none()
-            && self.own.is_empty();
+        self.giver.prune(machine);
+        if let Phase::Ended {
+            restore,
+            is_finished,
+        } = &mut self.phase
+        {
+            *is_finished = restore.is_empty() && self.giver.own.is_empty();
+        }
     }
 
-    /// Whether the next message is a pointer that may not be sent yet.
-    fn waits(&self) -> bool {
+    fn is_clock(&self) -> bool {
         self.config.source == FollowSource::MidiClock
-            && self.reader.source_plays()
-            && self
-                .due
-                .first()
-                .is_some_and(|due| matches!(due.ask, Ask::Locate(_)))
+    }
+
+    fn device(&self) -> Device {
+        Device {
+            clock: self.is_clock(),
+            plays: self.reader.source_plays(),
+        }
     }
 
     /// The device was sent to `beat`. Returns whether a poll is due for it.
     fn located(&mut self, beat: Beat, at: Instant) -> bool {
         let mut beat = beat;
         let mut events = None;
-        if self.config.source == FollowSource::MidiClock {
+        if self.is_clock() {
             // Only a beat that a pointer can state is due.
             let Some(sixteenth) = sixteenth(beat) else {
                 return false;
             };
             beat = Beat::new(f64::from(sixteenth.get()) / 4.0);
             events = Some(self.reader.point(sixteenth, at));
-        } else {
-            self.has_sent_stop = true;
         }
-        let Some(follower) = &mut self.follower else {
+        let Phase::Following { follower, moved_to } = &mut self.phase else {
             return false;
         };
         for event in events.into_iter().flatten() {
@@ -1235,94 +1173,22 @@ impl DeviceFollower {
         }
         // The engine heeds no move of the source once the app has stopped it, and a stop of the
         // app before the next poll drops one it has heeded: the poll asks which it is.
-        self.moved_to = Some(beat);
+        *moved_to = Some(beat);
         true
     }
 
     /// Takes note of what the device did of its own, by `now`, from whether it played before.
     fn hear(&mut self, played: bool, now: Instant) {
-        let plays = self.reader.source_plays();
-        if plays == played {
-            return;
-        }
-        if plays {
-            self.has_sent_stop = false;
-            self.motion_asked = None;
-            // A pointer waits no longer for a device that has started again than for one that
-            // was told to stop.
-            if self.waits() {
-                self.pointer_limit = now.checked_add(ANSWER);
-            }
-            // It has started by itself: it needs no play. One behind a stop or a locate does.
-            if self.due.first().is_some_and(|due| due.ask == Ask::Play) {
-                self.due.remove(0);
-            }
-        } else if !self.has_sent_stop {
-            self.motion_asked = None;
+        if self.reader.source_plays() != played {
+            self.requests.hear(self.device(), now);
         }
     }
 
     /// Makes what is due anew, after the app has asked `asked` of the device.
     fn ask_device(&mut self, asked: Ask) {
-        match asked {
-            Ask::Play => self.motion_asked = Some(true),
-            Ask::Stop => self.motion_asked = Some(false),
-            Ask::Locate(_) => {}
-        }
-        if self.config.control.is_none() {
-            return;
-        }
-        let clock = self.config.source == FollowSource::MidiClock;
-        let plays = self.reader.source_plays();
-        let pending_stop = self.due.iter().find(|due| due.ask == Ask::Stop).copied();
-        let pending_play = self.due.iter().find(|due| due.ask == Ask::Play).copied();
-        let mut locate = self
-            .due
-            .iter()
-            .find(|due| matches!(due.ask, Ask::Locate(_)))
-            .copied();
-        if let Ask::Locate(beat) = asked {
-            if clock && sixteenth(beat).is_none() {
-                self.losses.messages += Losses::refused(1);
-                locate = None;
-            } else {
-                locate = Some(self.due_for(asked));
-            }
-        }
-        // What is still due says more than what the app asked before it.
-        let wants_play = match asked {
-            Ask::Play => true,
-            Ask::Stop => false,
-            Ask::Locate(_) if pending_play.is_some() => true,
-            Ask::Locate(_) if pending_stop.is_some() => false,
-            Ask::Locate(_) => self.motion_asked.unwrap_or(plays),
-        };
-        // A pointer is heeded by a stopped device only.
-        let pointer = clock && locate.is_some();
-        let stops = match asked {
-            Ask::Stop => true,
-            Ask::Play => pointer && (plays || pending_stop.is_some()),
-            Ask::Locate(_) if wants_play => pointer,
-            Ask::Locate(_) => pending_stop.is_some() || pointer && plays,
-        };
-        let starts = wants_play
-            && match asked {
-                Ask::Locate(_) => locate.is_some() || pending_play.is_some(),
-                _ => true,
-            };
-        let stop = stops.then(|| pending_stop.unwrap_or_else(|| self.due_for(Ask::Stop)));
-        let play = starts.then(|| pending_play.unwrap_or_else(|| self.due_for(Ask::Play)));
-        // One of each, so they fit.
-        self.due = [stop, locate, play].into_iter().flatten().collect();
-    }
-
-    /// A message for `ask`, told apart from every earlier one.
-    fn due_for(&mut self, ask: Ask) -> Due {
-        self.due_count += 1;
-        Due {
-            ask,
-            number: self.due_count,
-        }
+        let driven = self.config.control.is_some();
+        let unsayable = self.requests.ask(asked, self.device(), driven);
+        self.losses.messages += Losses::refused(unsayable);
     }
 
     /// The packets that say `ask`, or `None` if it cannot be said.
@@ -1337,7 +1203,7 @@ impl DeviceFollower {
                 return Some(packets);
             }
             (Ask::Locate(beat), FollowSource::TimeCode { start }) => {
-                let rate = self.stated_rate.unwrap_or(control.rate);
+                let rate = self.requests.stated_rate.unwrap_or(control.rate);
                 let time = self.app_transport().tempo_map.seconds_at(beat);
                 let position = Moment::from_seconds(time, start, rate).position();
                 Control::Locate(Locate::Target(position))
@@ -1354,11 +1220,6 @@ impl DeviceFollower {
                 .collect(),
         )
     }
-}
-
-/// The frame on which the last of the commands `own` that still wait takes effect.
-fn waiting(own: &[CommandId], machine: &Machine) -> Option<Frame> {
-    own.iter().filter_map(|&id| machine.command_frame(id)).max()
 }
 
 fn reader(source: FollowSource) -> PacketReader {
