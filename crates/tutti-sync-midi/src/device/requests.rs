@@ -1,13 +1,13 @@
 //! What is asked of the device: the messages that are due, and what is known of the device by
 //! them.
 //!
-//! Two facts say what the device was asked, and nothing else tells their values apart:
+//! Two facts say what the device was asked, each with its own values:
 //!
-//! | `asked` | the app last asked it to | a seek that nothing else is said of |
+//! | `asked` | what it says | after a seek, with no play or stop due |
 //! |---|---|---|
-//! | `None` | do nothing, since the device last did something of its own | goes on as the device does |
-//! | `Play` | play | ends playing |
-//! | `Stop` | stop | ends stopped |
+//! | `None` | nothing stands: the device has since done something of its own, or what was asked was dropped or taken out | the device goes on as it does |
+//! | `Play` | it was last asked, or told, to play | it is to play |
+//! | `Stop` | it was last asked to stop | it is to stop |
 //!
 //! | `has_sent_stop` | when the device is then heard to stop |
 //! |---|---|

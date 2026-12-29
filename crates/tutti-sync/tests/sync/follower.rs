@@ -944,3 +944,26 @@ fn a_stop_and_a_start_after_a_loss_still_wait_for_a_lock() {
     }
     assert!((0..100).any(|_| seeks(&rig.follow(&source))));
 }
+
+/// The seek is taken out of the queue before its frame. It does not wait, so the next step, a
+/// block on, gives it again.
+#[test]
+fn a_command_taken_back_is_given_again_by_the_next_step() {
+    let mut rig = Rig::new(CLOCK);
+    rig.follower.source(SourceEvent::Locate {
+        position: Position::Song(Beat::new(12.0)),
+    });
+    let commands = step_saying(&mut rig, None);
+    let from = Frame::new(BLOCK);
+    let id = rig.machine.command(commands[0].clone(), from).unwrap().id;
+    let taken = rig.machine.cancel_if(from, |other, _| other == id);
+    assert_eq!(taken.commands.len(), 1);
+    rig.render();
+    let waiting = rig.machine.command_frame(id);
+    assert_eq!(waiting, None);
+    let again = Command::Seek {
+        to: Beat::new(12.0),
+        at: At::Frame(Frame::new(3 * BLOCK)),
+    };
+    assert_eq!(step_saying(&mut rig, waiting).as_slice(), [again]);
+}
