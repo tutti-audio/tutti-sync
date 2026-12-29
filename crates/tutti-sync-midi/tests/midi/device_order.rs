@@ -4,7 +4,8 @@
 //! and what MIDI 1.0 says of a Song Position Pointer, which a device that plays ignores. It states
 //! what it does in MIDI Clock or time code. Its locate takes no time. A clock device may say back
 //! the pointer it was sent, or not. After each ask the app sends nothing, one message, or all, and
-//! hears of the device or not. At the end it sends all, and the transport must play if the device
+//! hears of the device or not, or hears of a change only after it has sent more. At the end it
+//! sends all, and the transport must play if the device
 //! does, at its place. Stopped, that of a clock device stands where the device does. That of a time
 //! code device stands where the device last stated to be, as a silent device states no new place, or
 //! where the app last sought. After a stop of the app it may also stand where that stop found it, or
@@ -35,6 +36,10 @@ enum Then {
     SendAll,
     /// Every message that can be is sent before the app hears anything.
     SendUnheard,
+    /// Nothing is sent, and the app hears the oldest change that is on its way to it.
+    HearOne,
+    /// Every message that can be is sent, and then the app hears the oldest change.
+    SendHearOne,
 }
 
 struct Device {
@@ -44,6 +49,10 @@ struct Device {
     beat: f64,
     /// What the app last heard it do.
     heard_to_play: bool,
+    /// Whether the app hears each start and stop in turn, and not only what the device does by
+    /// then. One that has not arrived is on its way.
+    in_turn: bool,
+    on_its_way: std::collections::VecDeque<bool>,
     /// Whether it says back a pointer it takes, and one it has yet to say.
     echoes: bool,
     echo: Option<Ump>,
@@ -67,6 +76,7 @@ impl Device {
             return;
         }
         let bytes = payload(packets);
+        let played = self.plays;
         match bytes[3] {
             0x01 => self.plays = false,
             0x03 => self.plays = true,
@@ -81,13 +91,34 @@ impl Device {
             }
             other => panic!("command {other}"),
         }
+        if self.plays != played {
+            self.on_its_way.push_back(self.plays);
+        }
     }
 
     /// Tells the follower what the device says and does now, if that is new, and lets a block of
     /// the app go by.
     fn say(&mut self, follower: &mut DeviceFollower, rig: &mut Rig) {
+        if self.in_turn {
+            while !self.on_its_way.is_empty() {
+                self.say_oldest(follower, rig);
+            }
+        } else {
+            self.on_its_way.clear();
+        }
+        self.say_that(self.plays, follower, rig);
+    }
+
+    /// Tells the follower of the oldest start or stop that is on its way, if one is.
+    fn say_oldest(&mut self, follower: &mut DeviceFollower, rig: &mut Rig) {
+        if let Some(plays) = self.on_its_way.pop_front() {
+            self.say_that(plays, follower, rig);
+        }
+    }
+
+    fn say_that(&mut self, plays: bool, follower: &mut DeviceFollower, rig: &mut Rig) {
         let echo = self.echo.take();
-        if echo.is_none() && self.plays == self.heard_to_play {
+        if echo.is_none() && plays == self.heard_to_play {
             return;
         }
         let at = |micros| Instant::from_micros(micros);
@@ -95,9 +126,9 @@ impl Device {
         if let Some(pointer) = echo {
             follower.receive(pointer, at(self.micros));
         }
-        if self.plays != self.heard_to_play {
-            self.heard_to_play = self.plays;
-            match (self.is_clock, self.plays) {
+        if plays != self.heard_to_play {
+            self.heard_to_play = plays;
+            match (self.is_clock, plays) {
                 (true, true) => {
                     follower.receive(real_time(RealTime::Continue), at(self.micros));
                     follower.receive(real_time(RealTime::TimingClock), at(self.micros));
@@ -113,8 +144,11 @@ impl Device {
                         self.stated = self.quarter_frames;
                     }
                 }
-                // It falls silent.
-                (false, false) => self.micros += 1_000_000,
+                // It falls silent: for 1 s, or, with more on its way, for no longer than it
+                // takes to notice.
+                (false, false) => {
+                    self.micros += if self.in_turn { 200_000 } else { 1_000_000 };
+                }
             }
         }
         self.pass(follower, rig);
@@ -139,8 +173,16 @@ impl Device {
     }
 }
 
-/// `places` says to check where the transport of a time code device ends too.
-fn check(is_clock: bool, echoes: bool, places: bool, plays: bool, steps: &[(Ask, Then)]) {
+/// `places` says to check where the transport of a time code device ends too, and `in_turn` to
+/// have the app hear each start and stop.
+fn check(
+    is_clock: bool,
+    echoes: bool,
+    places: bool,
+    in_turn: bool,
+    plays: bool,
+    steps: &[(Ask, Then)],
+) {
     let mut rig = Rig::new(120.0);
     let config = if is_clock {
         FollowConfig::midi_clock()
@@ -153,6 +195,8 @@ fn check(is_clock: bool, echoes: bool, places: bool, plays: bool, steps: &[(Ask,
         plays,
         beat: 0.0,
         heard_to_play: false,
+        in_turn,
+        on_its_way: std::collections::VecDeque::new(),
         echoes,
         echo: None,
         micros: 0,
@@ -195,6 +239,11 @@ fn check(is_clock: bool, echoes: bool, places: bool, plays: bool, steps: &[(Ask,
                 }
             }
             Then::SendUnheard => while device.take(&mut follower) {},
+            Then::HearOne => device.say_oldest(&mut follower, &mut rig),
+            Then::SendHearOne => {
+                while device.take(&mut follower) {}
+                device.say_oldest(&mut follower, &mut rig);
+            }
         }
     }
     for _ in 0..4 {
@@ -271,9 +320,14 @@ impl Device {
     }
 }
 
-fn check_all(is_clock: bool, echoes: bool, places: bool, steps: &[(Ask, Then)]) {
-    // Fewer where each takes the 1.5 s for a freewheel to end.
-    let longest = if places && !is_clock { 3 } else { 4 };
+fn check_all(
+    is_clock: bool,
+    echoes: bool,
+    places: bool,
+    in_turn: bool,
+    longest: u32,
+    steps: &[(Ask, Then)],
+) {
     for length in 1..=longest {
         for number in 0..steps.len().pow(length) {
             let sequence: Vec<_> = (0..length)
@@ -284,7 +338,7 @@ fn check_all(is_clock: bool, echoes: bool, places: bool, steps: &[(Ask, Then)]) 
                 continue;
             }
             for plays in [true, false] {
-                check(is_clock, echoes, places, plays, &sequence);
+                check(is_clock, echoes, places, in_turn, plays, &sequence);
             }
         }
     }
@@ -307,7 +361,33 @@ fn a_device_that_obeys_ends_as_the_app_asked_last() {
             (false, false, true),
         ] {
             let steps = &steps;
-            scope.spawn(move || check_all(is_clock, echoes, places, steps));
+            // Fewer where each takes the 1.5 s for a freewheel to end.
+            let longest = if places && !is_clock { 3 } else { 4 };
+            scope.spawn(move || check_all(is_clock, echoes, places, false, longest, steps));
+        }
+    });
+}
+
+/// The app hears every start and stop, some only after it has sent more. Up to three asks: a
+/// fourth takes more than twice as long as all the sequences above.
+#[test]
+fn a_device_heard_late_ends_as_the_app_asked_last() {
+    let steps: Vec<(Ask, Then)> = [Ask::Play, Ask::Stop, Ask::Seek]
+        .into_iter()
+        .flat_map(|ask| {
+            [
+                Then::Wait,
+                Then::SendUnheard,
+                Then::HearOne,
+                Then::SendHearOne,
+            ]
+            .map(|then| (ask, then))
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for is_clock in [true, false] {
+            let steps = &steps;
+            scope.spawn(move || check_all(is_clock, false, false, true, 3, steps));
         }
     });
 }

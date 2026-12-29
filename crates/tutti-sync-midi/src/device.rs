@@ -26,12 +26,16 @@ use requests::{Device, Requests};
 /// The longest time between two polls while following.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// How long a device that was told to stop may still be heard to play, before it is taken not to
-/// answer Machine Control.
+/// How long after a message the device may take to be heard to start or stop for it. One told to
+/// stop and still heard to play then is taken not to answer Machine Control.
 const ANSWER: Duration = Duration::from_secs(1);
 
 /// The most messages that are due: a stop, a locate and a play.
 const DUE: usize = 3;
+
+/// The most starts and stops of sent messages that are awaited at once: more than an app asks
+/// within [`ANSWER`] by hand.
+const UNANSWERED: usize = 16;
 
 /// The most packets one message to the device takes: eleven bytes, six to a packet.
 const PACKETS: usize = 3;
@@ -834,7 +838,9 @@ impl DeviceFollower {
     /// afterwards. So at most three messages are due.
     ///
     /// The device is to play after a seek as the app last asked, or, if it has done something of
-    /// its own since, as it does.
+    /// its own since, as it does. A start or stop heard within 1 s of a message that asks for it
+    /// is taken as the answer to it, not as the device's own, also if it was made at the device's
+    /// panel: MIDI does not say which it is.
     ///
     /// A device that follows time code leaves a locate paused (RP-013 p.29 note 4), so a seek
     /// while it is to play is a locate and then a play. A play that comes while it is still
@@ -851,7 +857,8 @@ impl DeviceFollower {
     /// cancels a locate that is still under way, and nothing says when one is finished
     /// (RP-013 p.28).
     ///
-    /// A play that is next is dropped when the device starts by itself.
+    /// A play that is next is dropped when the device starts, unless a stop that was sent has yet
+    /// to be heard.
     ///
     /// Nothing is due without [`FollowConfig::control`].
     ///
@@ -910,8 +917,8 @@ impl DeviceFollower {
     ///
     /// [`outgoing`](Self::outgoing) has an example.
     pub fn mark_sent(&mut self, sent: &Outgoing, at: Instant) -> bool {
-        let clock = self.is_clock();
-        match self.requests.mark_sent(sent.number, at, clock) {
+        let device = self.device();
+        match self.requests.mark_sent(sent.number, at, device) {
             Some(Ask::Locate(beat)) => self.located(beat, at),
             Some(Ask::Stop | Ask::Play) | None => false,
         }

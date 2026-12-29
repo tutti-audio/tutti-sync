@@ -1368,3 +1368,111 @@ fn a_new_configuration_forgets_where_the_old_device_was_sent() {
     rig.run(&mut follower, 5);
     assert_eq!(rig.beat(), 0.0);
 }
+
+/// Has the app give `command`, and sends all that can be at `at`.
+fn give_and_send(rig: &mut Rig, follower: &mut DeviceFollower, command: Command, at: Instant) {
+    rig.command(follower, command);
+    while follower.outgoing().is_some() {
+        send_at(follower, at);
+    }
+}
+
+fn starts(follower: &mut DeviceFollower, at: Instant) {
+    follower.receive(real_time(RealTime::Continue), at);
+    follower.receive(real_time(RealTime::TimingClock), at);
+}
+
+/// The answer to the Play is on its way as the Stop is sent. The device stops after it, and a
+/// seek in between does not start it again.
+#[test]
+fn an_answer_to_an_earlier_play_does_not_forget_the_stop() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    give_and_send(&mut rig, &mut follower, play(), at_ms(0));
+    give_and_send(&mut rig, &mut follower, stop(), at_ms(0));
+    starts(&mut follower, at_ms(10));
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    follower.receive(real_time(RealTime::Stop), at_ms(20));
+    let message = follower.outgoing().unwrap();
+    assert_eq!(message.packets[..], [pointer(32)]);
+    follower.mark_sent(&message, at_ms(20));
+    assert_eq!(follower.outgoing(), None);
+}
+
+/// The answer to an earlier Play, with a Stop sent after it, leaves a later Play due: the device
+/// has yet to take the Stop.
+#[test]
+fn an_answer_to_an_earlier_play_keeps_the_play_asked_after_a_stop() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    give_and_send(&mut rig, &mut follower, play(), at_ms(0));
+    give_and_send(&mut rig, &mut follower, stop(), at_ms(0));
+    rig.command(&mut follower, play());
+    starts(&mut follower, at_ms(10));
+    assert_eq!(sent(&mut follower), Some(PLAY.to_vec()));
+}
+
+/// A device that answers Play and Stop at once says nothing, and so does one that ignores the
+/// Play. A start heard within 1 s of the Play is taken as its answer, a press on the device's
+/// panel included. From 1 s on it is the panel's: the device plays, and a seek leaves it playing.
+#[test]
+fn a_start_answers_a_play_for_1_s() {
+    for (micros_after, plays_after_the_seek) in [(999_999, false), (1_000_000, true)] {
+        let mut rig = Rig::new(120.0);
+        let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+        give_and_send(&mut rig, &mut follower, play(), at_ms(0));
+        give_and_send(&mut rig, &mut follower, stop(), at_ms(100));
+        starts(&mut follower, micros(micros_after));
+        rig.command(&mut follower, seek(8.0));
+        assert_eq!(sent(&mut follower).unwrap(), STOP);
+        follower.receive(real_time(RealTime::Stop), micros(micros_after + 10_000));
+        assert_eq!(follower.outgoing().unwrap().packets[..], [pointer(32)]);
+        send_at(&mut follower, micros(micros_after + 10_000));
+        let play = plays_after_the_seek.then(|| PLAY.to_vec());
+        assert_eq!(sent(&mut follower), play, "{micros_after}");
+    }
+}
+
+/// Dropping what is due, and taking it out, leave the Play that was sent to be answered: its
+/// answer does not forget the Stop sent after them.
+#[test]
+fn what_was_sent_is_still_answered_after_what_is_due_is_gone() {
+    for is_taken in [false, true] {
+        let mut rig = Rig::new(120.0);
+        let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+        give_and_send(&mut rig, &mut follower, play(), at_ms(0));
+        rig.command(&mut follower, seek(8.0));
+        if is_taken {
+            assert!(!follower.take_outgoing().is_empty());
+        } else {
+            follower.clear_outgoing();
+        }
+        give_and_send(&mut rig, &mut follower, stop(), at_ms(0));
+        starts(&mut follower, at_ms(10));
+        rig.command(&mut follower, seek(4.0));
+        assert_eq!(sent(&mut follower).unwrap(), STOP);
+        follower.receive(real_time(RealTime::Stop), at_ms(20));
+        send_at(&mut follower, at_ms(20));
+        assert_eq!(follower.outgoing(), None, "{is_taken}");
+    }
+}
+
+/// What was sent to the old device is not answered by the new one: a start of the new one is its
+/// own.
+#[test]
+fn a_new_configuration_forgets_what_was_sent_to_the_old_device() {
+    let mut rig = Rig::new(120.0);
+    let mut follower = rig.follow(controlled(FollowConfig::midi_clock()));
+    give_and_send(&mut rig, &mut follower, play(), at_ms(0));
+    let position = rig.position_now();
+    let config = controlled(FollowConfig::midi_clock());
+    let _ = follower.set_config(config, &mut rig.machine, &position);
+    give_and_send(&mut rig, &mut follower, stop(), at_ms(0));
+    starts(&mut follower, at_ms(10));
+    rig.command(&mut follower, seek(8.0));
+    assert_eq!(sent(&mut follower).unwrap(), STOP);
+    follower.receive(real_time(RealTime::Stop), at_ms(20));
+    send_at(&mut follower, at_ms(20));
+    assert_eq!(sent(&mut follower).unwrap(), PLAY);
+}
