@@ -393,6 +393,9 @@ struct Moves {
 /// largest block, which every node can meet. Once queued, a command stays, except for a play, which
 /// a stop cancels.
 ///
+/// Those of one step are in the order in which they matter: play or stop, seek, loop, tempo. Queue
+/// them in that order, so that a queue with little room left takes the first ones.
+///
 /// So while a command of the follower has not taken effect, the step gives no correction. You say
 /// so with `waiting`: the frame on which the last of them that still waits takes effect, or `None`.
 /// The machine answers that for the number that [`command`](tutti_timeline::Machine::command)
@@ -849,8 +852,12 @@ impl Follower {
                 .or_else(|| Some(TempoMap::constant(here)));
         }
 
-        let mut commands = Commands::new();
+        // All take effect on one frame, so their order changes only which of them the last free
+        // places of a full queue go to. Whether it rolls goes first, then where, then how fast: a
+        // tempo is worth something only to a song that rolls in the right place.
         let took = !position.is_empty();
+        let mut commands: Commands = position.into_iter().collect();
+        commands.sort_by_key(|command| matches!(command, Command::Seek { .. }));
         let newly = took && !self.took_position;
         self.took_position |= took;
         if transport.loop_region().is_some() && (newly || (self.took_position && !pending)) {
@@ -877,7 +884,6 @@ impl Follower {
                 commands.push(Command::Tempo { map, at });
             }
         }
-        commands.extend(position);
         commands
     }
 

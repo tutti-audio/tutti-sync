@@ -56,11 +56,11 @@ fn a_start_plays_from_the_downbeat_at_the_source_tempo() {
     assert_eq!(
         commands.as_slice(),
         [
+            Command::Play { at },
             Command::Tempo {
                 map: TempoMap::constant(bpm(100.0)),
                 at
             },
-            Command::Play { at },
         ]
     );
     // Nothing more while they have not taken effect.
@@ -276,7 +276,7 @@ fn a_stop_pauses_on_the_source_position() {
     });
     assert_eq!(sent, Some(bpm(120.0)));
     assert_eq!(
-        commands[1..],
+        commands[..2],
         [
             Command::Stop {
                 at,
@@ -616,7 +616,8 @@ fn the_apps_tempo_and_loop_keep_the_edits_made_while_following() {
 
     let mut source = Source::new(0.0, 90.0);
     let commands = rig.start(&mut source);
-    assert!(matches!(commands[0], Command::Loop { region: None, .. }));
+    let loop_off = |command: &Command| matches!(command, Command::Loop { region: None, .. });
+    assert!(commands.iter().any(loop_off));
     rig.roll(&source, 10);
     assert_eq!(rig.machine.transport().loop_region(), None);
 
@@ -820,6 +821,31 @@ fn a_refused_command_is_given_again_by_the_next_step() {
         assert_eq!(step_saying(&mut rig, None).as_slice(), [seek]);
         rig.render();
     }
+}
+
+/// With one place left in the queue, a source that starts in the middle of the song at a tempo of its own needs a play,
+/// a seek and a tempo map. They get the place one after the other, the play first, and the song ends up with the source.
+/// A stop then gets it first too.
+#[test]
+fn one_free_place_is_enough_to_start_and_stop() {
+    let mut rig = Rig::new(CLOCK);
+    rig.fill_but_one();
+    let mut source = Source::new(0.0, 90.0);
+    source.shift = 8.0;
+    rig.start(&mut source);
+    rig.roll(&source, 2);
+    assert!(rig.playing());
+    rig.roll(&source, 100);
+    let behind = rig.behind(&source, Frame::new(rig.now));
+    assert!(behind.abs() < 0.01, "{behind} s");
+    rig.step(&[SourceEvent::Stop {
+        at: rig.instant(),
+        position: None,
+    }]);
+    for _ in 0..2 {
+        rig.step(&[]);
+    }
+    assert!(!rig.playing());
 }
 
 /// The graph's latency grows, so the seek takes effect ten blocks in and not two. Until then it

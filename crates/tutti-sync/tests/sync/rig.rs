@@ -4,7 +4,9 @@ use crate::common::at;
 use tutti_sync::tutti_midi1::Instant;
 use tutti_sync::tutti_timeline::tutti_music::MeterMap;
 use tutti_sync::tutti_timeline::tutti_tempo::TempoMap;
-use tutti_sync::tutti_timeline::{Command, CommandId, LoopRegion, Machine, PlayState, Transport};
+use tutti_sync::tutti_timeline::{
+    At, Command, CommandError, CommandId, LoopRegion, Machine, PlayState, StopMode, Transport,
+};
 use tutti_sync::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 use tutti_sync::{Commands, FollowSettings, Follower, Heard, Position, Reading, SourceEvent};
 
@@ -63,6 +65,8 @@ pub(crate) struct Rig {
     pub(crate) now: u64,
     /// The numbers of the follower's commands.
     given: Vec<CommandId>,
+    /// Whether a full queue may refuse one of them.
+    may_refuse: bool,
 }
 
 impl Rig {
@@ -89,6 +93,7 @@ impl Rig {
             follower: Follower::new(settings),
             now: 0,
             given: Vec::new(),
+            may_refuse: false,
         }
     }
 
@@ -146,9 +151,25 @@ impl Rig {
     pub(crate) fn give_own(&mut self, commands: &[Command]) {
         self.given.retain(|&id| self.machine.is_waiting(id));
         for command in commands {
-            let id = self.queue(command);
-            self.given.push(id);
+            let from = Frame::new(self.now + BLOCK);
+            match self.machine.command(command.clone(), from) {
+                Ok(queued) => self.given.push(queued.id),
+                Err(CommandError::Full(_)) if self.may_refuse => {}
+                Err(error) => panic!("{error}"),
+            }
         }
+    }
+
+    /// Leaves one place in the queue: the others are for commands an hour away.
+    pub(crate) fn fill_but_one(&mut self) {
+        let at = At::Frame(Frame::new(3600 * RATE as u64));
+        while self.machine.pending() + 1 < Machine::CAPACITY {
+            self.queue(&Command::Stop {
+                at,
+                mode: StopMode::Pause,
+            });
+        }
+        self.may_refuse = true;
     }
 
     fn queue(&mut self, command: &Command) -> CommandId {
