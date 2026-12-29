@@ -113,6 +113,21 @@ impl Rig {
 
     /// Gives the follower `events` and one step, and renders a block.
     pub(crate) fn step(&mut self, events: &[SourceEvent]) -> Commands {
+        let commands = self.ask(events);
+        self.give_own(&commands);
+        self.render();
+        commands
+    }
+
+    /// As [`step`](Self::step), but the machine takes none of the commands, as with a full
+    /// queue.
+    pub(crate) fn step_refused(&mut self, events: &[SourceEvent]) -> Commands {
+        let commands = self.ask(events);
+        self.render();
+        commands
+    }
+
+    fn ask(&mut self, events: &[SourceEvent]) -> Commands {
         for &event in events {
             self.follower.source(event);
         }
@@ -121,16 +136,13 @@ impl Rig {
             frame: now,
             at: at(self.time() + OUTPUT),
         };
-        let commands = self.follower.step(
+        self.follower.step(
             self.machine.transport(),
             heard,
             now,
             Samples::new(BLOCK as usize),
             self.waiting(),
-        );
-        self.give_own(&commands);
-        self.render();
-        commands
+        )
     }
 
     /// The frame on which the last of the follower's commands that still wait takes effect.

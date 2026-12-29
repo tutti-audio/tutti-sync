@@ -5,6 +5,7 @@
 
 use crate::event::Position;
 use tutti_midi1::Instant;
+use tutti_timeline::LocateId;
 
 /// Which news of a rolling source an armed follower joins it on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,18 +25,35 @@ pub(crate) struct Halt {
     pub(crate) to: Option<Position>,
 }
 
+/// The move of a rolling transport to where a new tempo map puts a silent source. A rolling
+/// transport is at no one place to compare with, so the move is seen done when the transport has
+/// made a move since it was given.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Relocation {
+    /// Not given yet.
+    Wanted,
+    /// Given while `before` was the id of the transport's latest move.
+    Given { before: LocateId },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum State {
     /// The transport starts when the source does.
     Armed { joins: Joins, goal: Option<Halt> },
-    /// The transport rolls with the source. The goal is the start position of a Start, or the
-    /// place a new tempo map gave, that is still to be acted on.
-    Rolling { goal: Option<Position> },
+    /// The transport rolls with the source. The goal is the start position of a Start that is
+    /// still to be acted on. `remapped` says that a new tempo map is: it moves the transport to
+    /// the source's latest place.
+    Rolling {
+        goal: Option<Position>,
+        remapped: bool,
+    },
     /// The source went silent and the transport rolls on. The goal is the one that rolling
     /// had not acted on, for when the source returns.
     Freewheeling {
         since: Instant,
         goal: Option<Position>,
+        /// The move for a new tempo map that is not seen done.
+        relocation: Option<Relocation>,
     },
     /// The user stopped: no start is followed until the app's Play.
     Disarmed { joins: Joins, goal: Option<Halt> },
@@ -61,6 +79,7 @@ impl State {
             _ => {
                 *self = Self::Rolling {
                     goal: Some(position),
+                    remapped: false,
                 };
                 true
             }
@@ -76,20 +95,42 @@ impl State {
                     *joins = Joins::AnyReading;
                 }
             }
-            &mut Self::Freewheeling { goal, .. } => *self = Self::Rolling { goal },
+            // A move that was given and not seen done is left to the correction of a rolling
+            // transport.
+            &mut Self::Freewheeling {
+                goal, relocation, ..
+            } => {
+                *self = Self::Rolling {
+                    goal,
+                    remapped: matches!(relocation, Some(Relocation::Wanted)),
+                };
+            }
             Self::Rolling { .. } => {}
         }
     }
 
-    /// The source stopped, at `position` if it says.
-    pub(crate) fn source_stops(&mut self, position: Option<Position>) -> bool {
+    /// The source stopped, at `position` if it says. `last` is its latest place: where a move
+    /// for a new tempo map that is not seen done goes, if the source does not say.
+    pub(crate) fn source_stops(
+        &mut self,
+        position: Option<Position>,
+        last: Option<Position>,
+    ) -> bool {
         match self {
             Self::Rolling { .. } | Self::Freewheeling { .. } => {
+                let moves = matches!(
+                    self,
+                    Self::Rolling { remapped: true, .. }
+                        | Self::Freewheeling {
+                            relocation: Some(_),
+                            ..
+                        }
+                );
                 *self = Self::Armed {
                     joins: Joins::AnyReading,
                     goal: Some(Halt {
                         stop: true,
-                        to: position,
+                        to: position.or(last.filter(|_| moves)),
                     }),
                 };
                 true
@@ -125,10 +166,14 @@ impl State {
 
     /// The source, which rolled, was taken for lost at `since`.
     pub(crate) fn source_lost(&mut self, since: Instant) -> bool {
-        let &mut Self::Rolling { goal } = self else {
+        let &mut Self::Rolling { goal, remapped } = self else {
             return false;
         };
-        *self = Self::Freewheeling { since, goal };
+        *self = Self::Freewheeling {
+            since,
+            goal,
+            relocation: remapped.then_some(Relocation::Wanted),
+        };
         true
     }
 
@@ -149,7 +194,10 @@ impl State {
             ..
         } = self
         {
-            *self = Self::Rolling { goal: None };
+            *self = Self::Rolling {
+                goal: None,
+                remapped: false,
+            };
         }
     }
 
@@ -175,17 +223,42 @@ impl State {
 
     /// The app's tempo map changed under a source that states a time, so the source's latest
     /// place, `last`, is another beat now. `rolls` says whether the source rolls and is heard.
-    /// A freewheeling follower moves there in its step.
     pub(crate) fn new_map(&mut self, rolls: bool, last: Option<Position>) {
         match self {
-            Self::Rolling { goal } => *goal = goal.or(last),
-            Self::Armed { goal, .. } if goal.is_none() && !rolls => {
-                *goal = Some(Halt {
+            Self::Rolling { remapped, .. } => *remapped = true,
+            Self::Freewheeling { relocation, .. } => *relocation = Some(Relocation::Wanted),
+            Self::Armed { goal, .. } if !rolls => {
+                let halt = goal.get_or_insert(Halt {
                     stop: false,
-                    to: last,
+                    to: None,
                 });
+                // A position that is a time is read by the new map as it is.
+                halt.to = halt.to.or(last);
             }
-            Self::Armed { .. } | Self::Freewheeling { .. } | Self::Disarmed { .. } => {}
+            Self::Armed { .. } | Self::Disarmed { .. } => {}
         }
+    }
+
+    /// Whether a freewheeling transport is to be given the move for a new tempo map now.
+    /// `latest_move` is the id of the transport's latest move where the commands go, and
+    /// `pending` whether a command of the follower waits. Forgets a move that is seen done.
+    pub(crate) fn relocates(&mut self, latest_move: LocateId, pending: bool) -> bool {
+        let Self::Freewheeling { relocation, .. } = self else {
+            return false;
+        };
+        match *relocation {
+            Some(Relocation::Wanted) => {}
+            Some(Relocation::Given { before }) if !pending => {
+                if before != latest_move {
+                    *relocation = None;
+                    return false;
+                }
+            }
+            Some(Relocation::Given { .. }) | None => return false,
+        }
+        *relocation = Some(Relocation::Given {
+            before: latest_move,
+        });
+        true
     }
 }

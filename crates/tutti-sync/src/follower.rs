@@ -419,8 +419,6 @@ pub struct Follower {
     settings: FollowSettings,
     source: Source,
     state: State,
-    /// The app's tempo map changed under a source that states a time.
-    remap: bool,
     /// An event has changed what is wanted: act though a command is pending.
     fresh: bool,
     kept: Option<AppTransport>,
@@ -451,7 +449,6 @@ impl Follower {
             settings,
             source: Source::default(),
             state: State::default(),
-            remap: false,
             fresh: false,
             kept: None,
             past: Past::default(),
@@ -494,7 +491,7 @@ impl Follower {
                     self.source.states(position);
                 }
                 self.source.motion = Motion::Stopped;
-                self.state.source_stops(position)
+                self.state.source_stops(position, self.source.last)
             }
             SourceEvent::Locate { position } => {
                 self.source.states(position);
@@ -636,11 +633,6 @@ impl Follower {
         if self.source.motion.is_rolling() {
             self.state.join();
         }
-        let remapped = core::mem::take(&mut self.remap);
-        if remapped {
-            self.state
-                .new_map(self.source.motion.is_rolling(), self.source.last);
-        }
 
         // Where the source is when `target` is heard.
         let source_at = self.source.motion.reading().map(|(read, position)| {
@@ -677,9 +669,12 @@ impl Follower {
         };
 
         match self.state {
-            State::Rolling { goal } => {
-                self.state = State::Rolling { goal: None };
-                match goal {
+            State::Rolling { goal, remapped } => {
+                self.state = State::Rolling {
+                    goal: None,
+                    remapped: false,
+                };
+                match goal.or(self.source.last.filter(|_| remapped)) {
                     Some(from) => self.start_from(from, rolls || moving_now, &block, &mut moves),
                     None => self.keep_up(&block, &mut moves),
                 }
@@ -687,7 +682,7 @@ impl Follower {
                     moves.tempo = self.source.tempo_map(map, 0.0, true);
                 }
             }
-            State::Freewheeling { .. } => self.freewheel(remapped, fresh, &block, &mut moves),
+            State::Freewheeling { .. } => self.freewheel(fresh, &block, &mut moves),
             State::Armed { goal, .. } | State::Disarmed { goal, .. } => {
                 if let Some(halt) = goal
                     && (fresh || !block.pending)
@@ -770,12 +765,16 @@ impl Follower {
     }
 
     /// Rolls on without the source, at its tempo or speed, without the correction.
-    fn freewheel(&mut self, remapped: bool, fresh: bool, block: &Block<'_>, moves: &mut Moves) {
+    fn freewheel(&mut self, fresh: bool, block: &Block<'_>, moves: &mut Moves) {
         if !block.rolls && !block.pending {
             moves.position.push(block.play());
             moves.will_roll = true;
         }
-        if remapped && let Some(source) = block.source_beat {
+        if let Some(source) = block.source_beat
+            && self
+                .state
+                .relocates(block.transport.locate_id(), block.pending)
+        {
             moves.position.push(block.seek(source));
             self.restart(block.target);
         }
@@ -945,7 +944,12 @@ impl Follower {
             Intent::Tempo(map) => {
                 kept.tempo_map = map;
                 if self.source.is_timed() {
-                    self.remap = true;
+                    let rolls = self.source.motion.is_rolling();
+                    // An armed follower joins a source that rolls before the map moves it.
+                    if rolls {
+                        self.state.join();
+                    }
+                    self.state.new_map(rolls, self.source.last);
                     self.fresh = true;
                 }
             }

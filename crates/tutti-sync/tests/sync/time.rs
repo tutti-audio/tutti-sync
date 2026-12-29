@@ -3,7 +3,7 @@
 use crate::common::at;
 use crate::rig::{BLOCK, CORRECTION, ORIGIN, OUTPUT, Rig, bpm};
 use tutti_sync::tutti_timeline::tutti_tempo::{TempoMap, TempoPoint};
-use tutti_sync::tutti_timeline::{Command, LoopRegion, Playback};
+use tutti_sync::tutti_timeline::{At, Command, LoopRegion, Playback};
 use tutti_sync::tutti_units::{Beat, Frame, PlaybackRate, Seconds};
 use tutti_sync::{
     Commands, FollowSettings, Following, Freewheel, Intent, Position, Reading, SourceEvent,
@@ -270,6 +270,128 @@ fn a_new_tempo_map_moves_a_freewheeling_transport() {
         rig.follower.status().following,
         Following::Freewheeling { .. }
     ));
+}
+
+/// A time source that played `song` for a second from 1 s, and a new map to give the follower:
+/// 90 bpm throughout.
+fn played(freewheel: Freewheel) -> (Rig, Tape, TempoMap) {
+    let settings = FollowSettings { freewheel, ..CODE };
+    let mut rig = Rig::of(settings, song(), None);
+    let tape = Tape::play(&rig, 1.0, 1.0);
+    tape.roll(&mut rig, 100);
+    (rig, tape, map_of(&[(0.0, 90.0)]))
+}
+
+fn give_map(rig: &mut Rig, map: &TempoMap) {
+    let now = Frame::new(rig.now);
+    let waiting = rig.waiting();
+    rig.follower.intent(
+        Intent::Tempo(map.clone()),
+        rig.machine.transport(),
+        now,
+        waiting,
+    );
+}
+
+fn lost(rig: &Rig) -> SourceEvent {
+    SourceEvent::Lost { at: rig.instant() }
+}
+
+fn has_seek(commands: &Commands) -> bool {
+    commands.iter().any(|c| matches!(c, Command::Seek { .. }))
+}
+
+/// A rolling transport is at no one place to compare with, so the move for a new map is given
+/// until the transport has made a move, and then no more.
+#[test]
+fn a_refused_move_of_a_freewheeling_transport_is_given_again() {
+    let (mut rig, tape, new) = played(Freewheel::Unlimited);
+    let loss = lost(&rig);
+    rig.step(&[loss]);
+    give_map(&mut rig, &new);
+    assert!(has_seek(&rig.step_refused(&[])));
+    assert!(has_seek(&rig.step(&[])));
+    let again = (0..20).filter(|_| has_seek(&rig.step(&[]))).count();
+    assert_eq!(again, 0);
+    assert!(tape.behind(&rig, &new, Frame::new(rig.now)).abs() < 1e-4);
+}
+
+/// The source is lost between the new map and the next step: the freewheeling transport still
+/// moves.
+#[test]
+fn a_new_map_just_before_a_loss_moves_the_freewheeling_transport() {
+    let (mut rig, tape, new) = played(Freewheel::Unlimited);
+    give_map(&mut rig, &new);
+    let loss = lost(&rig);
+    assert!(has_seek(&rig.step(&[loss])));
+    rig.step(&[]);
+    assert!(tape.behind(&rig, &new, Frame::new(rig.now)).abs() < 1e-4);
+}
+
+/// The source returns between the new map and the next step: the transport moves at once, not
+/// after half a second of being off.
+#[test]
+fn a_new_map_just_before_the_source_returns_moves_the_transport_at_once() {
+    let (mut rig, tape, new) = played(Freewheel::Unlimited);
+    let loss = lost(&rig);
+    rig.step(&[loss]);
+    give_map(&mut rig, &new);
+    let reading = tape.reading(&rig);
+    assert!(has_seek(&rig.step(&[reading])));
+}
+
+/// The source stops without saying where, while the move for a new map has not been made: the
+/// stopped transport goes to where the source was last, by the new map.
+#[test]
+fn a_move_not_yet_made_is_made_by_a_stop_without_a_position() {
+    let (mut rig, tape, new) = played(Freewheel::Unlimited);
+    let loss = lost(&rig);
+    rig.step(&[loss]);
+    give_map(&mut rig, &new);
+    rig.step_refused(&[]);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        position: None,
+    };
+    rig.step(&[stop]);
+    for _ in 0..4 {
+        rig.step(&[]);
+    }
+    // The last reading was of the 100th block, 0.99 s after the first.
+    let last = new.beat_at_seconds(Seconds::new(tape.time(tape.started + 0.99)));
+    assert!((stopped_beat(&rig) - last.get()).abs() < 1e-9);
+}
+
+/// The stop has no position and has not taken effect as the map changes: the transport goes to
+/// where the source was last, by the new map.
+#[test]
+fn a_new_map_moves_a_transport_whose_stop_has_no_position() {
+    let (mut rig, tape, new) = played(Freewheel::Unlimited);
+    let stop = SourceEvent::Stop {
+        at: rig.instant(),
+        position: None,
+    };
+    rig.step(&[stop]);
+    give_map(&mut rig, &new);
+    for _ in 0..4 {
+        rig.step(&[]);
+    }
+    let last = new.beat_at_seconds(Seconds::new(tape.time(tape.started + 0.99)));
+    assert!((stopped_beat(&rig) - last.get()).abs() < 1e-9);
+}
+
+/// The app's transport rolls, and the map changes after the first reading of a source and before
+/// the step that would join it: the transport moves at once.
+#[test]
+fn a_new_map_just_before_a_join_moves_a_rolling_transport_at_once() {
+    let mut rig = Rig::of(CODE, song(), None);
+    rig.give(&[Command::Play { at: At::NextBlock }]);
+    rig.render();
+    rig.render();
+    let tape = Tape::play(&rig, 1.0, 1.0);
+    rig.follower.source(tape.reading(&rig));
+    give_map(&mut rig, &map_of(&[(0.0, 90.0)]));
+    assert!(has_seek(&rig.step(&[])));
 }
 
 /// A transport stopped where the source stands moves with the map: 3 s is beat 4.5 at 90 bpm
