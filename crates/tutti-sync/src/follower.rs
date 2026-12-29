@@ -390,18 +390,19 @@ struct Moves {
 /// # Where the commands go
 ///
 /// Commands are placed on the frame the next block starts, plus the graph's output latency and one
-/// largest block, which every node can meet. A command cannot be taken back, except for a play,
-/// which a stop cancels.
+/// largest block, which every node can meet. Once queued, a command stays, except for a play, which
+/// a stop cancels.
 ///
 /// So while a command of the follower has not taken effect, the step gives no correction. You say
 /// so with `waiting`: the frame on which the last of them that still waits takes effect, or `None`.
 /// The machine answers that for the number that [`command`](tutti_timeline::Machine::command)
-/// returned: [`command_frame`](tutti_timeline::Machine::command_frame). A command it refused does
-/// not wait, so the next step gives it again. After it, the step
-/// compares what is in force where its next commands go with what it wants, and gives the
-/// difference: a refused command is given again. It reads the transport on that frame
-/// ([`Transport::at`]), so the changes queued in it count whether or not the machine has been
-/// [advanced](tutti_timeline::Machine::advance) to them.
+/// returned: [`command_frame`](tutti_timeline::Machine::command_frame).
+///
+/// Once none waits, the step compares what is in force where its next commands go with what it
+/// wants, and gives the difference. So a command that the machine refused, or that was cancelled,
+/// is given again: it does not wait, and what it was to change still differs. The step reads the
+/// transport on that frame ([`Transport::at`]), so the changes queued in it count whether or not
+/// the machine has been [advanced](tutti_timeline::Machine::advance) to them.
 ///
 /// # Memory
 ///
